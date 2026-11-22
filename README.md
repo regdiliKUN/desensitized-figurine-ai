@@ -9,7 +9,7 @@
 ## 一、特性
 
 - **全本地部署**：ComfyUI（Pony / Flux 出图）+ Hunyuan3D（图生 3D）+ Ollama（文本大脑），离线运行
-- **一键启动器**：运行 `一键启动.bat`，启动 ComfyUI 和本地控制中心
+- **一键启动器**：运行 `手办AI.exe` 或 `一键启动.bat`，启动 ComfyUI 和本地控制中心
 - **图生图 img2img**：参考图 + 提示词重绘，强度可调（`--strength`）
 - **手板制作增强**：自动扶正、加底座、抽壳、水密/尺寸/朝向诊断
 - **脱敏过审工作流**：肤色检测 → 区域分级遮挡 → 输出可过审版本；配套 `restore` 把去敏化模型还原成敏感样子
@@ -41,14 +41,14 @@ E:\AI\
 ├── fig.py                  ← ★★ 统一入口（出图/图生3D/转换/脱敏/还原/自检）
 ├── convert_3d.py           ← GLB → OBJ/STL/3MF/PLY + 水密化 + 手板增强
 ├── launcher_exe.py         ← 一键启动器源码（PyInstaller 构建用）
-├── 手办AI启动器.ico        ← PIL 程序化生成的手办主题图标
+├── 手办AI启动器.ico        ← EXE、快捷方式和控制中心共用图标
 ├── 一键启动.bat            ← 启动 ComfyUI 和控制中心
 ├── 启动ComfyUI.bat         ← 单独启动 ComfyUI 服务的 bat
 ├── .gitignore              ← 排除 ComfyUI/、模型、EXE、venv 等
 └── README.md               ← 本文件
 ```
 
-> `ComfyUI/` 目录（31GB 模型 + venv）和 `手办AI.exe`（33MB 二进制）已被 `.gitignore` 排除，不包含在本仓库中。
+> `ComfyUI/` 由本地部署提供，`手办AI.exe` 可按第六节构建。
 
 ---
 
@@ -125,11 +125,21 @@ python fig.py print "model.glb" --height 100 --base 0.03 --hollow 0.4
 
 ### 使用方式
 
-双击 `E:\AI\一键启动.bat`。启动器会检测并启动 ComfyUI，然后启动仅监听本机的控制服务并打开浏览器。可以创建指向该批处理文件的桌面快捷方式。
-
-请使用启动器打开控制中心，直接双击 `启动器.html` 无法运行本地任务或打开文件夹。控制中心的去敏感化、还原 3D 按钮尚未接入；`launcher_exe.py` 是旧版启动器源码，不能启动新的控制服务。
+双击项目目录里的 `手办AI.exe` 或桌面「手办AI」快捷方式，启动本地控制中心和 ComfyUI。控制中心在浏览器中打开。也可以双击项目目录里的 `一键启动.bat`。控制中心的去敏感化、还原 3D 按钮尚未接入。
 
 出图和图生图目前使用英文提示词；完整一键生成支持中文描述，并依赖本地 Ollama、出图和 3D 模型。打印转换的默认成品目录为 `I:\AI\最终成品`，部署到其他路径时需调整脚本中的路径。
+
+### 构建 Windows EXE 和桌面快捷方式
+
+配置好项目内的 `ComfyUI/venv` 后，在仓库根目录的 PowerShell 中运行以下命令。
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install pyinstaller
+.\.venv\Scripts\python.exe .\tools\install_windows_launcher.py
+```
+
+脚本会将 `手办AI.exe` 写入仓库根目录，并将当前用户桌面的 `手办AI.lnk` 指向该 EXE。项目可放在任意盘符。移动项目目录后，重新运行脚本即可更新快捷方式。
 
 ---
 

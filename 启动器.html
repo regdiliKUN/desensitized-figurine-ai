@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>手办 AI · 控制中心</title>
+<link rel="icon" type="image/x-icon" href="手办AI启动器.ico">
 <style>
 :root {
   --bg: #0f1117; --card: #1a1d27; --accent: #7c5cfc; --accent2: #e85d8a;
@@ -27,8 +28,7 @@ body {
 .brand { display: flex; align-items: center; gap: 9px; }
 .logo {
   width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
-  background: linear-gradient(135deg, var(--accent), var(--accent2));
-  display: flex; align-items: center; justify-content: center; font-size: 18px;
+  display: block;
 }
 .title h1 { font-size: 15px; font-weight: 700; line-height: 1.2; }
 .title p { font-size: 10.5px; color: var(--dim); margin-top: 1px; }
@@ -242,7 +242,7 @@ select.input-box { cursor: pointer; }
 <!-- ================= 顶部栏 ================= -->
 <div class="topbar">
   <div class="brand">
-    <div class="logo">🎨</div>
+    <img class="logo" src="手办AI启动器.ico" width="34" height="34" alt="">
     <div class="title">
       <h1>手办 AI · 控制中心</h1>
       <p>本地离线 · 出图 → 修图 → 图生3D → 3D打印</p>
@@ -659,7 +659,7 @@ const API = location.pathname.replace(/\/$/, '');
 const hasBackend = location.protocol === 'http:' && /^\/[A-Za-z0-9_-]+$/.test(API);
 let previousOutput = '';
 async function callApi(path, data) {
-  if (!hasBackend) throw new Error('请双击桌面「手办AI」图标或 E:\\AI\\一键启动.bat 打开控制中心');
+  if (!hasBackend) throw new Error('请双击桌面「手办AI」图标或项目目录里的 手办AI.exe 打开控制中心');
   const r = await fetch(API + path, data === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
   const result = await r.json();
   if (!r.ok) throw new Error(result.error || `请求失败 ${r.status}`);

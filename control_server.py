@@ -240,6 +240,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed(): self.send_error(403); return
         route = urllib.parse.urlsplit(self.path).path[len(PREFIX):]
+        if urllib.parse.unquote(route) == '/手办AI启动器.ico':
+            try:
+                data = (ROOT / '手办AI启动器.ico').read_bytes()
+            except FileNotFoundError:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/x-icon')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-cache')
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if route == '/completion':
             self.send_response(302)
             self.send_header('Location', PREFIX + '/#edit-completion')
@@ -787,6 +800,8 @@ def main():
     page = '/#edit-completion' if '--completion' in sys.argv else '/'
     url=f'http://127.0.0.1:{server.server_port}{PREFIX}{page}'
     print('控制中心：'+url,flush=True)
+    if '--start-comfy' in sys.argv:
+        threading.Thread(target=start_comfyui, daemon=True).start()
     webbrowser.open(url)
     server.serve_forever()
 if __name__ == '__main__': main()
