@@ -26,6 +26,8 @@ from functools import lru_cache
 import numpy as np
 from PIL import Image, ImageOps
 
+from local_runtime import relocated_path
+
 GRID = 256
 PAD = 0.04
 # 报告用更细的网格 + 面积均匀采样，避免「顶点散点 + 视觉外壳」的近似误差
@@ -939,6 +941,7 @@ def _file_sha256(path, mtime_ns, size):
 
 def _sha256_if_exists(path):
     try:
+        path = relocated_path(path)  # 项目整体搬家后仍能找到旧报告记录的源文件
         st = os.stat(path)
         return _file_sha256(os.path.abspath(path), st.st_mtime_ns, st.st_size)
     except (OSError, TypeError):

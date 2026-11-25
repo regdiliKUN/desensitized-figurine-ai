@@ -1,0 +1,31 @@
+diff --git a/warp/build_dll.py b/warp/build_dll.py
+index 2f31115..8963bd7 100644
+--- a/warp/build_dll.py
++++ b/warp/build_dll.py
+@@ -79,7 +79,7 @@ def find_host_compiler():
+             if not os.path.exists(vswhere_path):
+                 return ""
+ 
+-            vs_path = run_cmd(f'"{vswhere_path}" -latest -property installationPath').decode().rstrip()
++            vs_path = run_cmd(f'"{vswhere_path}" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath').decode().rstrip()
+             vsvars_path = os.path.join(vs_path, "VC\\Auxiliary\\Build\\vcvars64.bat")
+ 
+             output = run_cmd(f'"{vsvars_path}" && set').decode()
+@@ -219,9 +219,17 @@ def build_dll_for_arch(dll_path, cpp_paths, cu_path, libs, mode, arch, verify_fp
+                     "-gencode=arch=compute_86,code=compute_86",
+                 ]
+ 
++        # [garment 本地补丁] 可用环境变量 WARP_GENCODE 只编本机架构（如 89），加快编译
++        _only = os.environ.get("WARP_GENCODE", "").strip()
++        if _only:
++            gencode_opts = [f"-gencode=arch=compute_{_only},code=sm_{_only}",
++                            f"-gencode=arch=compute_{_only},code=compute_{_only}"]
++
+         nvcc_opts = gencode_opts + [
+             "-t0",  # multithreaded compilation
+             "--extended-lambda",
++            "-allow-unsupported-compiler",  # [garment 本地补丁] VS 2026 (MSVC 14.5x) 超出 CUDA 12.8 官方支持范围
++            "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+         ]
+ 
+         if fast_math:

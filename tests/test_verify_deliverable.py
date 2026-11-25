@@ -31,6 +31,18 @@ except ImportError:
     HAS_TRIMESH = False
 
 
+def as_shipped(result, shipped_path):
+    """存档复验结果里的 ``stl`` 是生成时的绝对路径，项目搬家后必然不同。
+    若两者指向同一文件（经搬家映射），就换回存档值，其余字节仍逐字节比对。"""
+    with open(shipped_path, encoding="utf-8") as f:
+        shipped_stl = json.load(f).get("stl")
+    from local_runtime import relocated_path
+    if isinstance(shipped_stl, str) and os.path.normcase(os.path.abspath(
+            relocated_path(shipped_stl))) == os.path.normcase(result["stl"]):
+        result = dict(result, stl=shipped_stl)
+    return result
+
+
 def good_verdict(**extra):
     """按 build_verdict 的真实契约构造 verdict。
 
@@ -1242,7 +1254,7 @@ class TestVerifyDeliverable(unittest.TestCase):
             self.skipTest("缺少 final5 交付样本")
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "probe.json")
-            result = vd.verify(stl)
+            result = as_shipped(vd.verify(stl), verify_json)
             vd.write_json_atomic(out, result)
             self.assertEqual(len(result["checks"]), 12)
             self.assertIsNone(result["metrics"]["verdict_reason"])
@@ -1798,7 +1810,8 @@ class TestR44RenderBinding(unittest.TestCase):
                         + "_verify.json")
         with open(shipped_path, encoding="utf-8") as f:
             shipped_text = f.read()
-        rendered = json.dumps(vd.json_safe(vd.verify(self.REAL_STL)),
+        rendered = json.dumps(vd.json_safe(as_shipped(
+                                  vd.verify(self.REAL_STL), shipped_path)),
                               ensure_ascii=False, indent=2, allow_nan=False)
         self.assertEqual(rendered, shipped_text)
 

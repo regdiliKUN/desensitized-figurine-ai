@@ -1,9 +1,12 @@
 import copy
+import contextlib
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -82,6 +85,51 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual(p['overlap'],0)
         self.assertTrue((mask[alpha==255]==0).all())
         self.assertTrue((mask[alpha==0]==255).all())
+
+    def test_rgba_protected_pixels_survive_prepare_and_run(self):
+        import fig
+        data = dict(self.data, overlap=0, candidates=2)
+        rgba = np.zeros((96,128,4), dtype=np.uint8)
+        rgba[:,:40] = [91,37,53,0]     # hidden RGB must survive under alpha zero
+        rgba[:,40:80] = [52,95,17,128]
+        rgba[:,80:] = [71,39,92,255]
+        Image.fromarray(rgba).save(self.source)
+        path, project, original, layers = c.prepare(data,self.root/'project')
+        mask = np.asarray(layers['mask'])
+        np.testing.assert_array_equal(mask[16:,32:], np.zeros((96,128)))
+        with Image.open(path.parent/'expanded.png') as saved:
+            np.testing.assert_array_equal(np.asarray(saved)[16:,32:], rgba)
+        with Image.open(path.parent/'canvas.png') as saved:
+            self.assertEqual(saved.mode,'RGB')
+            self.assertEqual(saved.getpixel((32,16)), (255,255,255))
+            self.assertEqual(saved.getpixel((80,16)), (153,175,136))
+        raw = self.root/'raw.png'
+        Image.new('RGB',layers['canvas'].size,(3,192,130)).save(raw)
+        stdout=io.StringIO()
+        with mock.patch.object(c, 'OUT', self.root), mock.patch.object(fig, 'ensure_comfyui_running'), \
+             mock.patch.object(fig, 'upload_image', return_value={'name':'input.png'}), \
+             mock.patch.object(fig, 'api_post', return_value={'prompt_id':'id'}), \
+             mock.patch.object(fig, 'wait_done'), mock.patch.object(fig, 'collect_files', return_value=[('raw.png','','output')]), \
+             mock.patch.object(fig, 'verified_output_path', return_value=str(raw)), contextlib.redirect_stdout(stdout):
+            self.assertEqual(c.run(path), 0)
+        records=[json.loads(line.split(' ',1)[1]) for line in stdout.getvalue().splitlines()
+                 if line.startswith('[FIG_ARTIFACT] ')]
+        self.assertEqual([x['slot'] for x in records], ['1','2'])
+        for record in records:
+            self.assertEqual(record['kind'], 'candidate')
+            with Image.open(record['path']) as result:
+                self.assertEqual(result.mode,'RGBA')
+                self.assertEqual(result.getpixel((0,0)),(3,192,130,255))
+                np.testing.assert_array_equal(np.asarray(result)[16:,32:], rgba)
+
+    def test_palette_transparency_preserves_hidden_palette_color(self):
+        image = Image.new('P',(2,1))
+        image.putpalette([90,11,78,31,188,93] + [0]*762)
+        image.putdata([0,1])
+        image.save(self.source,transparency=0)
+        source = c.load_source(self.source)
+        self.assertEqual(source.getpixel((0,0)),(90,11,78,0))
+        self.assertEqual(source.getpixel((1,0)),(31,188,93,255))
 
     def test_rejects_stale_and_invalid_coordinates(self):
         for edit in [{'source_size':[1,1]},{'joints':{'neck':[float('nan'),4]}},

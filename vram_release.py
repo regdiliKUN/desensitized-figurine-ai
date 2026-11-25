@@ -1,15 +1,4 @@
-# -*- coding: utf-8 -*-
-"""一键释放 GPU 显存（控制中心使用）。
-
-两档：
-  soft  卸载模型 + 清理缓存，ComfyUI 服务保留，下次出图需重新加载模型。
-        - ComfyUI：POST /free {unload_models, free_memory}（内部会 torch.cuda.empty_cache）
-        - Ollama：对 /api/ps 中每个模型发 keep_alive=0，并结束残留的 llama-server.exe
-  full  soft 之后再结束 ComfyUI 进程。只有进程退出才能归还 CUDA 上下文本身
-        （/free 之后仍会剩约 0.5~1.5GB），这一档才是“完全归还”。
-
-所有步骤都是尽力而为：某个服务没开就跳过，不抛异常。
-"""
+"""Measure GPU usage and release only the verified, idle ComfyUI instance."""
 import json
 import os
 import subprocess
@@ -73,18 +62,19 @@ def comfyui_running():
 
 
 def comfyui_busy():
-    """ComfyUI 正在执行/排队任务时返回 True（此时不该卸载模型）。"""
+    """An unobservable or malformed queue is unsafe to interrupt."""
     try:
         q = _get_json(COMFY + "/queue")
-        return bool(q.get("queue_running") or q.get("queue_pending"))
-    except Exception:  # noqa: BLE001
-        return False
+        return not (isinstance(q, dict) and q.get("queue_running") == []
+                    and q.get("queue_pending") == [])
+    except (OSError, ValueError):
+        return True
 
 
 def free_comfyui():
     """让 ComfyUI 卸载所有模型并清空 PyTorch 显存缓存。返回 'ok' / 'not_running' / 错误文本。"""
-    if not comfyui_running():
-        return "not_running"
+    if comfyui_busy():
+        raise ValueError("ComfyUI 队列忙或无法确认")
     try:
         _post_json(COMFY + "/free", {"unload_models": True, "free_memory": True})
         return "ok"
@@ -92,54 +82,26 @@ def free_comfyui():
         return f"failed: {exc}"
 
 
-def kill_llama_server():
-    """结束 Ollama 残留的 llama-server.exe runner（keep_alive=0 后仍可能占着显存）。"""
-    if os.name != "nt":
-        return 0
-    try:
-        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq llama-server.exe", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, timeout=20, creationflags=_NO_WINDOW)
-    except Exception:  # noqa: BLE001
-        return 0
-    n = 0
-    for line in out.stdout.splitlines():
-        parts = [p.strip().strip('"') for p in line.split('","')]
-        if len(parts) >= 2 and parts[0].upper() == "LLAMA-SERVER.EXE" and parts[1].isdigit():
-            r = subprocess.run(["taskkill", "/PID", parts[1], "/F"], capture_output=True,
-                               timeout=20, creationflags=_NO_WINDOW)
-            n += r.returncode == 0
-    return n
-
-
-def unload_ollama():
-    """让 Ollama 立即卸载所有已加载模型。返回卸载的模型名列表。"""
-    names = []
-    try:
-        for m in _get_json(OLLAMA + "/api/ps").get("models", []) or []:
-            name = m.get("name") or m.get("model")
-            if not name:
-                continue
-            try:
-                _post_json(OLLAMA + "/api/generate", {"model": name, "keep_alive": 0}, timeout=30)
-                names.append(name)
-            except Exception:  # noqa: BLE001
-                pass
-    except Exception:  # noqa: BLE001
-        pass
-    return names
-
-
-def release(mode="soft", stop_comfyui=None, log=print):
-    """执行释放并返回报告。stop_comfyui：mode='full' 时用来结束 ComfyUI 进程的回调。"""
+def release(mode="soft", *, listener=None, log=print):
+    """调用方提供经过归属检查的监听进程，队列状态未知时保留进程。"""
     if mode not in ("soft", "full"):
         raise ValueError("mode 只能是 soft 或 full")
+    if listener is None or not listener.is_running():
+        raise ValueError("当前 ComfyUI 未由本实例启动，已保留现有服务")
     before = gpu_usage()
     report = {"mode": mode, "before_mb": before and before["used_mb"]}
-    report["comfyui"] = free_comfyui()
-    report["ollama_unloaded"] = unload_ollama()
-    report["llama_server_killed"] = kill_llama_server()
-    if mode == "full" and stop_comfyui is not None:
-        report["comfyui_stopped_pids"] = stop_comfyui("一键完全释放显存") or []
+    if comfyui_busy():
+        raise ValueError("ComfyUI 正在运行任务或暂时无法确认队列状态")
+    report["ollama_unloaded"] = []
+    report["llama_server_killed"] = 0
+    if mode == "full":
+        # psutil verifies process identity against PID reuse before terminating.
+        listener.terminate()
+        listener.wait(timeout=10)
+        report["comfyui"] = "stopped"
+        report["comfyui_stopped_pids"] = [listener.pid]
+    else:
+        report["comfyui"] = free_comfyui()
     # 显存归还是异步的，稍等再读数
     after = None
     for _ in range(6):

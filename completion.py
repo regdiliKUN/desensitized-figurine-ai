@@ -48,10 +48,17 @@ def load_source(path):
     with Image.open(path) as f:
         if f.width * f.height > 40_000_000:
             raise ValueError('原图超过4000万像素，请先缩小')
-        im = ImageOps.exif_transpose(f).convert('RGBA')
-        base = Image.new('RGBA', im.size, 'white')
-        base.alpha_composite(im)
-        return base.convert('RGB')
+        im = ImageOps.exif_transpose(f)
+        has_alpha = 'A' in im.getbands() or 'transparency' in im.info
+        return im.convert('RGBA' if has_alpha else 'RGB')
+
+
+def model_rgb(image):
+    if image.mode == 'RGB':
+        return image
+    result = Image.new('RGB', image.size, 'white')
+    result.paste(image, mask=image.getchannel('A'))
+    return result
 
 
 def validate_project(data):
@@ -140,10 +147,11 @@ def make_layers(project, original):
     # A repeated edge can be misread as a real object extending to the new border.
     # Use a neutral missing-content field, with the original at its exact offset.
     canvas=Image.new('RGB',size,(235,235,235))
-    canvas.paste(original,offset)
+    canvas.paste(model_rgb(original),offset)
     expanded=Image.new('RGBA',size,(0,0,0,0))
     expanded.paste(original.convert('RGBA'),offset)
-    transparent=ImageOps.invert(expanded.getchannel('A'))
+    extension=Image.new('L',size,255)
+    extension.paste(0,(*offset,offset[0]+w,offset[1]+h))
     mask=Image.new('L',size,255)
     mask.paste(0,(*offset,offset[0]+w,offset[1]+h))
     overlap=project['overlap']
@@ -159,8 +167,6 @@ def make_layers(project, original):
     draw=ImageDraw.Draw(mask)
     for row in project['strokes']:
         draw_path(draw,row,offset,0 if row['action']=='erase' else 255)
-    if not mask.getbbox():
-        raise ValueError('请扩展画布，或涂抹允许修改的区域；打点和线稿本身不改变选区')
     # Blur is clipped to the explicit editable support: protected pixels stay exact.
     support=mask.point(lambda x:255 if x else 0)
     if project['feather']:
@@ -168,7 +174,9 @@ def make_layers(project, original):
         mask=Image.composite(soft,Image.new('L',size),support)
     # Every transparent extension pixel is a generation target, including pixels
     # adjacent to the source edge. Erasing only protects the existing artwork.
-    mask=Image.composite(Image.new('L',size,255),mask,transparent)
+    mask=Image.composite(Image.new('L',size,255),mask,extension)
+    if not mask.getbbox():
+        raise ValueError('请扩展画布，或涂抹允许修改的区域；打点和线稿本身不改变选区')
     pose=Image.new('RGB',size); pd=ImageDraw.Draw(pose)
     guide=Image.new('RGB',size); gd=ImageDraw.Draw(guide)
     j=project['joints']; thick=max(4,round(max(size)/180))
@@ -342,16 +350,23 @@ def run(project_path):
         if not files: raise RuntimeError('生成未返回图片')
         raw=fig.verified_output_path(*files[0])
         generated=layers['canvas'].copy()
-        generated.paste(load_source(raw).resize(crop_size,Image.Resampling.LANCZOS),crop[:2])
-        result=Image.composite(generated,layers['canvas'],layers['mask'])
+        generated.paste(model_rgb(load_source(raw)).resize(crop_size,Image.Resampling.LANCZOS),crop[:2])
+        if original.mode == 'RGBA':
+            overlay = generated.convert('RGBA')
+            overlay.putalpha(layers['mask'])
+            result = Image.alpha_composite(layers['expanded'], overlay)
+        else:
+            result = Image.composite(generated, layers['canvas'], layers['mask'])
         path=OUT/f'completion_{folder.name}_{index+1}.png'; result.save(path)
         # Verify exact protection after writing, not just before serialization.
         protected=np.asarray(layers['mask'])==0
-        actual=np.asarray(Image.open(path).convert('RGB'))
-        if not np.array_equal(actual[protected],np.asarray(layers['canvas'])[protected]):
+        with Image.open(path) as saved:
+            actual = np.asarray(saved.convert('RGBA'))
+        if not np.array_equal(actual[protected],np.asarray(layers['expanded'])[protected]):
             raise RuntimeError('保护区像素校验失败')
         results.append(dict(path=str(path),seed=seed,raw=raw,prompt_id=pid,context_crop=crop))
         print('补全结果：'+str(path),flush=True)
+        fig.emit_artifact('candidate', index + 1, path)
     (folder/'results.json').write_text(json.dumps(results,ensure_ascii=False,indent=2),encoding='utf-8')
     print('保护区像素校验通过；原文件未覆盖。',flush=True)
     return 0

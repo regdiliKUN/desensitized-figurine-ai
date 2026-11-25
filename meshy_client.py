@@ -17,6 +17,7 @@ import base64
 import datetime
 import io
 import json
+import http.client
 import math
 import os
 import sys
@@ -101,7 +102,8 @@ def _request(method, path, payload=None, timeout=60, allow_retry=True):
     if data is not None:
         headers["Content-Type"] = "application/json"
     last_error = None
-    for attempt in range(3 if allow_retry else 1):
+    attempts = 3 if method == "GET" and allow_retry else 1
+    for attempt in range(attempts):
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as response:
@@ -114,16 +116,20 @@ def _request(method, path, payload=None, timeout=60, allow_retry=True):
                 pass
             last_error = f"HTTP {exc.code}: {body}"
             retry_after = exc.headers.get("Retry-After") if exc.headers else None
-            if exc.code == 429 or exc.code >= 500:
+            if method == "POST" and exc.code >= 500:
+                raise RuntimeError(f"{last_error}；创建结果未知。请在 Meshy 任务记录核对后再提交。") from exc
+            if attempt + 1 < attempts and (exc.code == 429 or exc.code >= 500):
                 # R59：秒数 / HTTP-date / 非法值都走同一套有界解析，不再裸抛。
                 wait = _retry_after_seconds(retry_after, attempt)
                 print(f"    [meshy] {exc.code}，{wait:.0f}s 后重试……", flush=True)
                 time.sleep(wait)
                 continue
             raise RuntimeError(f"Meshy API 出错：{last_error}") from exc
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            if method == "POST":
+                raise RuntimeError("创建结果未知，请先核对 Meshy 任务记录与积分；本次未自动重发。") from exc
             last_error = str(exc)
-            if attempt < 2:
+            if attempt + 1 < attempts:
                 time.sleep(2 ** (attempt + 1))
                 continue
             raise RuntimeError(f"无法连接 Meshy API：{exc}（检查网络/代理）") from exc

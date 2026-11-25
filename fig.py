@@ -52,87 +52,30 @@ _CLEANUP_DONE = False
 
 
 def _comfyui_queue_idle():
-    """返回 True 表示 ComfyUI 没有正在执行/排队的任务。"""
-    try:
-        with urllib.request.urlopen(HOST + "/queue", timeout=3) as r:
-            data = json.loads(r.read().decode("utf-8"))
-        return not data.get("queue_running") and not data.get("queue_pending")
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def _release_comfyui_memory():
-    """让仍在运行的 ComfyUI 卸载模型并释放显存；不终止用户手动开启的服务。"""
-    try:
-        req = urllib.request.Request(
-            HOST + "/free",
-            data=json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=15) as r:
-            r.read()
-        print("    ✓ 已请求 ComfyUI 卸载模型并释放显存", flush=True)
-        return True
-    except Exception as exc:  # noqa: BLE001
-        print(f"    ! 显存释放请求失败（{type(exc).__name__}: {exc}）", flush=True)
-        return False
+    import vram_release
+    return not vram_release.comfyui_busy()
 
 
 def _stop_owned_comfyui():
-    """退出时终止本进程启动的 ComfyUI（含子进程），释放其占用的显存。
-
-    为什么需要：``fig.py`` 遇到服务未启动会自动 Popen 一个 ComfyUI，但旧实现
-    退出时不保留句柄，进程会永久残留并占住 ~20GB 显存。这里用 Popen 句柄精确
-    终止，不按进程名乱杀；用户本来就开着的 ComfyUI 不会被误伤。
-    """
     global _OWNED_COMFY_PROC
-    proc, _OWNED_COMFY_PROC = _OWNED_COMFY_PROC, None
-    if proc is None or proc.poll() is not None:
+    import local_runtime
+    listener = local_runtime.owned_comfy_listener(_OWNED_COMFY_PROC)
+    if listener is None or not _comfyui_queue_idle():
         return
-    print("[*] 退出清理：停止本次启动的 ComfyUI（释放显存）...", flush=True)
     try:
-        if os.name == "nt":
-            # /T 连同 ComfyUI 可能拉起的子进程一起结束，避免残留占显存。
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=12)
-        else:
-            proc.terminate()
-            try:
-                proc.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        print("    ✓ ComfyUI 已停止", flush=True)
-    except Exception as exc:  # noqa: BLE001
-        print(f"    ! 停止 ComfyUI 失败：{exc}", flush=True)
+        listener.terminate()
+        listener.wait(timeout=10)
+        _OWNED_COMFY_PROC = None
+    except Exception as exc:
+        print(f"[!] 本次启动的 ComfyUI 未能结束：{exc}", flush=True)
 
 
 def _cleanup_comfyui_on_exit():
-    """统一的退出清理：自己启动的服务直接停止；外部服务只在空闲时卸载模型。"""
     global _CLEANUP_DONE
-    if _CLEANUP_DONE:
-        return
-    _CLEANUP_DONE = True
-    if _OWNED_COMFY_PROC is not None:
+    if not _CLEANUP_DONE and _OWNED_COMFY_PROC is not None:
+        _CLEANUP_DONE = True
         _stop_owned_comfyui()
-        return
-    # 外部服务可能被启动器/用户显式保留；退出时只释放显存，不杀进程。
-    try:
-        urllib.request.urlopen(HOST + "/system_stats", timeout=2).close()
-    except (urllib.error.URLError, OSError):
-        return
-    if not _comfyui_queue_idle():
-        print("[*] 退出清理：ComfyUI 仍有任务在跑，跳过 /free，避免打断其他任务", flush=True)
-        return
-    print("[*] 退出清理：请求外部 ComfyUI 卸载模型（保留服务）...", flush=True)
-    _release_comfyui_memory()
 
-
-atexit.register(_cleanup_comfyui_on_exit)
 
 # ★ 程序代码 + ComfyUI + 模型权重在 SSD (E:\AI) 加速推理
 #   输出文件（出图/3D模型）也在 SSD（ComfyUI/output 默认就在 ComfyUI 下）
@@ -455,37 +398,6 @@ def gpu_mem():
         return None, None
 
 
-def release_ollama_vram(verbose=True):
-    """结束 Ollama 残留的 llama-server.exe runner，释放显存。
-
-    实测坑：Ollama 即使在 keep_alive=0、`/api/ps` 已返回 models:[] 的情况下，
-    llama-server.exe 进程仍会残留并占住 ~15.6GB 显存，导致 ComfyUI 只能 CPU 卸载，
-    出图从 13 秒掉到 150 秒+。这里显式 taskkill 掉 runner。
-    """
-    if sys.platform != "win32":
-        return
-    try:
-        out = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq llama-server.exe", "/FO", "CSV", "/NH"],
-            capture_output=True, text=True, timeout=30)
-        pids = []
-        for line in out.stdout.splitlines():
-            parts = [p.strip().strip('"') for p in line.split('","')]
-            if len(parts) >= 2 and parts[0].upper() == "LLAMA-SERVER.EXE":
-                try:
-                    pids.append(int(parts[1]))
-                except ValueError:
-                    pass
-        for pid in pids:
-            subprocess.run(["taskkill", "/PID", str(pid), "/F"],
-                           capture_output=True, timeout=30)
-        if pids and verbose:
-            print(f"    已结束残留 llama-server.exe ({len(pids)} 个) → 释放显存")
-    except Exception as e:
-        if verbose:
-            print(f"    ! 清理 llama-server 失败（可忽略）: {e}")
-
-
 def wait_vram_free(need_mb=6000, timeout=180, quiet=False):
     """等待显存释放到 need_mb 以上。
 
@@ -591,6 +503,11 @@ def verified_output_path(filename, subfolder=""):
     if os.path.getsize(path) == 0:
         raise RuntimeError(f"ComfyUI 输出文件为空: {path}")
     return path
+
+
+def emit_artifact(kind, slot, path, **metadata):
+    record = {"kind": kind, "slot": str(slot), "path": os.path.abspath(path), **metadata}
+    print("[FIG_ARTIFACT] " + json.dumps(record, ensure_ascii=False), flush=True)
 
 
 def unique_prefix(prefix):
@@ -1150,73 +1067,14 @@ def run_qwen_edit(image_name, instruction, seed, refs=None, cfg=4.0, steps=16):
 
 
 def ensure_comfyui_running():
-    """ComfyUI 没启动时自动拉起；退出时由 atexit 精确停止本进程拉起的实例。"""
-    global _OWNED_COMFY_PROC
-    try:
-        urllib.request.urlopen(HOST + "/system_stats", timeout=3).close()
-        return
-    except (urllib.error.URLError, OSError):
-        pass
-
-    # 互斥启动：两个 CLI/任务同时发现服务未启动时，不能各起一份 ComfyUI。
-    lock_path = os.path.join(HERE, "ComfyUI", ".fig_start.lock")
-    lock_owned = False
-    try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        os.write(fd, str(os.getpid()).encode("ascii"))
-        os.close(fd)
-        lock_owned = True
-    except FileExistsError:
-        try:
-            age = time.time() - os.path.getmtime(lock_path)
-        except OSError:
-            age = 0
-        if age > 120:
-            try:
-                os.remove(lock_path)
-            except OSError:
-                pass
-            return ensure_comfyui_running()
-        print("[*] 另一个进程正在启动 ComfyUI，等待其就绪……", flush=True)
-        for _ in range(90):
-            time.sleep(1)
-            try:
-                urllib.request.urlopen(HOST + "/system_stats", timeout=2).close()
-                return
-            except (urllib.error.URLError, OSError):
-                pass
-        raise RuntimeError("ComfyUI 正在被另一个进程启动，但 90 秒内未就绪")
-
-    try:
-        print("[*] ComfyUI 尚未运行，正在启动并等待就绪……", flush=True)
-        log_path = os.path.join(HERE, "ComfyUI", "comfyui_auto.log")
-        with open(log_path, "ab") as log:
-            log.write(b"\n--- fig.py auto start ---\n")
-            log.flush()
-            _OWNED_COMFY_PROC = subprocess.Popen(
-                [sys.executable, "main.py", "--port", "8188"],
-                cwd=os.path.join(HERE, "ComfyUI"),
-                stdout=log, stderr=subprocess.STDOUT,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        for _ in range(90):
-            time.sleep(1)
-            try:
-                urllib.request.urlopen(HOST + "/system_stats", timeout=2).close()
-                return
-            except (urllib.error.URLError, OSError):
-                pass
-        _stop_owned_comfyui()
-        try:
-            tail = open(log_path, "r", encoding="utf-8", errors="replace").read()[-1200:]
-        except OSError:
-            tail = ""
-        raise RuntimeError("ComfyUI 启动超时。最近日志：\n" + tail)
-    finally:
-        if lock_owned:
-            try:
-                os.remove(lock_path)
-            except OSError:
-                pass
+    import local_runtime
+    import vram_release
+    global _OWNED_COMFY_PROC, _CLEANUP_DONE
+    proc = local_runtime.ensure_comfy(HERE, sys.executable, vram_release.comfyui_running)
+    if proc is not None:
+        _OWNED_COMFY_PROC = proc
+        _CLEANUP_DONE = False
+        atexit.register(_cleanup_comfyui_on_exit)
 
 
 def cmd_edit_image(a):
@@ -1383,6 +1241,7 @@ def cmd_edit_image(a):
         result = verified_output_path(os.path.basename(destination))
         print(f"[*] 已按原图尺寸 {original.size[0]}x{original.size[1]} 保存整图结果。", flush=True)
     print(f"[✓] 编辑结果: {result}", flush=True)
+    emit_artifact("image", "result", result)
     for cand_no, cand_seed, cand_img in candidate_results:
         if use_mask:
             cand = _refine_local_blend(original, cand_img, mask, preserve_details=preserve_mark_details)
@@ -1391,8 +1250,9 @@ def cmd_edit_image(a):
             cand = cand_img
             cand_dest = os.path.join(OUT, unique_prefix(f"fig_edit_whole_c{cand_no}") + ".png")
         cand.save(cand_dest)
-        print(f"[候选 {cand_no}] seed={cand_seed} {verified_output_path(os.path.basename(cand_dest))}",
-              flush=True)
+        cand_path = verified_output_path(os.path.basename(cand_dest))
+        print(f"[候选 {cand_no}] seed={cand_seed} {cand_path}", flush=True)
+        emit_artifact("candidate", cand_no, cand_path, seed=cand_seed)
     return 0
 
 
@@ -2673,6 +2533,7 @@ def cmd_multiview(a):
         if os.path.isfile(dest) and os.path.getsize(dest) > 0:
             ok_count += 1
             print(f"[✓] 多视图结果: {view}:{dest}", flush=True)
+            emit_artifact("view", view, dest)
         else:
             print(f"[!] 多视图保存失败: {view}", flush=True)
     print(f"[*] 多视图完成: {ok_count}/{len(views)} 张", flush=True)
@@ -2774,6 +2635,7 @@ def cmd_mv3d(a):
                 dest = os.path.join(OUT, unique_prefix(f"fig_mv3d_{view}") + ".png")
                 shutil.copy2(src_png, dest)
                 print(f"[✓] 多视图结果: {view}:{dest}", flush=True)
+                emit_artifact("view", view, dest)
                 ok += 1
             print(f"[*] 多视图渲染完成: {ok}/{len(views)}", flush=True)
             return 0 if ok else 1
@@ -2824,6 +2686,7 @@ def cmd_mv3d(a):
         if os.path.isfile(dest) and os.path.getsize(dest) > 0:
             ok += 1
             print(f"[✓] 多视图结果: {view}:{dest}", flush=True)
+            emit_artifact("view", view, dest)
     print(f"[*] 灰模重绘完成: {ok}/{len(specs)}", flush=True)
     return 0 if ok else 1
 
@@ -2853,6 +2716,7 @@ def _mv3d_build_hunyuan(a):
         print("[!] 没有生成 GLB")
         return 1
     print(f"[✓] 粗模: {glb}", flush=True)
+    emit_artifact("model", "result", glb)
     extents = _glb_extents(glb)
     if extents:
         print(f"[*] 粗模尺寸: {extents[0]:.2f} x {extents[1]:.2f} x {extents[2]:.2f}", flush=True)
@@ -2898,6 +2762,7 @@ def _mv3d_build_meshy(a):
     except Exception:  # noqa: BLE001
         pass
     print(f"[✓] 粗模: {glb}", flush=True)
+    emit_artifact("model", "result", glb)
     return 0
 
 
@@ -3015,10 +2880,12 @@ def cmd_model_edit(a):
                 shutil.copy2(png, dest)
                 saved.append(dest)
                 print(f"[✓] 模型修改预览: {view}:{dest}", flush=True)
+                emit_artifact("preview", view, dest)
         except Exception as exc:  # noqa: BLE001
             print(f"[!] 预览渲染失败（不影响模型）: {exc}", flush=True)
 
         print(f"[✓] 模型修改结果: {result_glb}", flush=True)
+        emit_artifact("model", "result", result_glb)
         return 0
 
 
@@ -3059,7 +2926,7 @@ def cmd_print(a):
         cmd.append("--no-diagnose")
     # ★★ 参考图保真参数：把「本次 3D 实际用的图」一路传到 STL 导出环节 ★★
     ref = getattr(a, 'ref_image', None) or _LAST_REFERENCE_3D
-    if ref and os.path.isfile(ref):
+    if ref and (getattr(a, 'ref_image', None) or os.path.isfile(ref)):
         cmd += ["--ref-image", ref]
     elif not getattr(a, 'ref_image', None):
         print("[*] 本次进程无内存中的参考图，convert_3d 将自动查找模型同名的 "
@@ -3247,12 +3114,57 @@ def cmd_doctor(a):
     except Exception as e:
         print(f"    ! nvidia-smi 不可用: {e}")
 
+    print("\n[7] 服装解算（garment）")
+    gpy = os.path.join(GARMENT_DIR, ".venv", "Scripts", "python.exe")
+    if not os.path.isfile(gpy):
+        print(f"    ✗ 未找到 {gpy}（服装解算不可用）")
+    else:
+        try:
+            gc_root = os.path.join(GARMENT_DIR, "third_party", "GarmentCode").replace("\\", "/")
+            out = subprocess.run([gpy, "-c", "import sys; sys.path.insert(0, %r); "
+                                  "import warp as wp; wp.config.quiet=True; wp.init(); "
+                                  "print(wp.__version__, wp.get_cuda_device_count()); "
+                                  "import pygarment, numpy; print('numpy', numpy.__version__)" % gc_root],
+                                 capture_output=True, text=True, timeout=120)
+            lines = [ln for ln in out.stdout.strip().splitlines() if ln.strip()]
+            ok = out.returncode == 0 and lines and not lines[0].endswith(" 0")
+            print(f"    {'✓' if ok else '✗'} Warp/GarmentCode: {' | '.join(lines) or out.stderr.strip()[-200:]}")
+        except Exception as e:
+            print(f"    ✗ 服装环境检查失败: {e}")
+        for label, path in [("Blender", r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"),
+                            ("mayapy（姿势过渡）", r"D:\media work\Maya2026\Maya2026\bin\mayapy.exe")]:
+            print(f"    {'✓' if os.path.isfile(path) else '!'} {label}: {path}")
+
     print("\n" + "=" * 58)
     print(" 常用命令:")
     print("   python fig.py all \"1girl, silver hair, red eyes\" --model pony")
+    print("   python fig.py garment 素体.mb --art 正面.png 侧面_left.png 背面_back.png --pose stand_hands_front")
     print("   python fig.py doctor")
     print("=" * 58)
     return 0
+
+
+GARMENT_DIR = os.path.join(HERE, "garment")
+
+
+def cmd_garment(a):
+    """服装解算：素体 + 角色立绘 → 自动版型/布料解算/花边/出件/质检 →（可选姿势过渡）→ STL。
+    在 garment 自己的 Python 环境里运行（Warp/numpy 版本与 ComfyUI 环境不兼容，不能混用）。"""
+    gpy = os.path.join(GARMENT_DIR, ".venv", "Scripts", "python.exe")
+    cli = os.path.join(GARMENT_DIR, "gc_pipeline", "garment_cli.py")
+    if not (os.path.isfile(gpy) and os.path.isfile(cli)):
+        print(f"[✗] 服装解算环境不存在：{GARMENT_DIR}（见 garment/README.md）")
+        return 1
+    args = [gpy, "-u", cli, "--body", a.body, "--art", *a.art, "--max-rounds", str(a.max_rounds),
+            "--out-dir", a.out_dir or FINAL_DIR]
+    if a.name:
+        args += ["--name", a.name]
+    if a.pose:
+        args += ["--pose", a.pose]
+    if a.model_height:
+        args += ["--model-height", str(a.model_height)]
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    return subprocess.call(args, cwd=os.path.dirname(cli), env=env)
 
 
 def cmd_serve(a):
@@ -3809,6 +3721,18 @@ def main():
     p.add_argument("--refs", nargs="*", default=[], help="额外一致性参考图（最多 2 张，如已生成的其他视图）")
     p.add_argument("--seed", type=int, default=-1, help="随机种子；-1=每次随机")
     p.set_defaults(func=cmd_multiview)
+
+    # ★★ 服装解算 ★★
+    p = sub.add_parser("garment", help="服装解算：素体 + 角色立绘 → 洛丽塔服装自动解算 → 可打印 STL")
+    p.add_argument("body", help="素体：.obj / .mb（带骨骼才能做姿势过渡），或已安装素体名")
+    p.add_argument("--art", nargs="+", required=True,
+                   help="角色立绘多视图（第一张为正面；文件名含 left/right/back 表示方位）")
+    p.add_argument("--pose", default="", help="姿势过渡：garment/gc_pipeline/poses 下的姿势名，如 stand_hands_front")
+    p.add_argument("--name", default="", help="角色名（文件命名用）")
+    p.add_argument("--model-height", type=float, default=0, help="成品高度 mm；0 = 恢复素体原始尺寸")
+    p.add_argument("--out-dir", default="", help="交付目录（默认最终成品目录）")
+    p.add_argument("--max-rounds", type=int, default=3, help="质检闭环最多轮数")
+    p.set_defaults(func=cmd_garment)
 
     p = sub.add_parser("mv3d", help="多视图（姿势锁定）：build 建 3D 粗模 → render 用 Blender 渲染 8 方位")
     p.add_argument("image", help="主图")

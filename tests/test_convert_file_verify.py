@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -316,7 +317,7 @@ class TestExportedStlVerification(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 rc = c.main()
             self.assertEqual(rc, 1)
-            with open(os.path.join(d, "r27bad_manifest.json"), encoding="utf-8") as f:
+            with open(next(Path(d).glob("failed_runs/*/r27bad_manifest.json")), encoding="utf-8") as f:
                 manifest = json.load(f)
             self.assertIs(manifest["file_verification"]["pass"], False)
             self.assertIn("welded_watertight",
@@ -340,7 +341,8 @@ class TestFloatingPartsHandling(unittest.TestCase):
         TestFloatingPartsHandling._multi_body().export(glb)
         ref = os.path.join(directory, "multi_3d_input.png")
         px = numpy.full((256, 256, 3), 255, numpy.uint8)
-        px[40:210, 80:180] = 25
+        # --no-orient explicitly tests the imported multi-body bounds (20.75 × 4).
+        px[108:148, 24:232] = 25
         Image.fromarray(px).save(ref)
         return glb
 
@@ -440,12 +442,12 @@ class TestFloatingPartsHandling(unittest.TestCase):
             proc = subprocess.run([sys.executable] + argv, cwd=ROOT,
                                   capture_output=True, text=True, timeout=180)
             self.assertNotEqual(proc.returncode, 0, proc.stdout[-1800:])
-            with open(os.path.join(d, "r29bad_manifest.json"), encoding="utf-8") as f:
+            with open(next(Path(d).glob("failed_runs/*/r29bad_manifest.json")), encoding="utf-8") as f:
                 manifest = json.load(f)
             fv = manifest.get("file_verification")
             self.assertIs(fv["pass"], False, str(fv))
             self.assertIs(fv["checks"]["single_body"], False)
-            with open(os.path.join(d, "r29bad_fidelity.json"), encoding="utf-8") as f:
+            with open(next(Path(d).glob("failed_runs/*/r29bad_fidelity.json")), encoding="utf-8") as f:
                 report = json.load(f)
             self.assertIs(report["verdict"]["file_verification_pass"], False)
 

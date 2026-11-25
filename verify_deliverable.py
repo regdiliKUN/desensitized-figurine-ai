@@ -162,6 +162,8 @@ import sys
 import zlib
 from datetime import datetime, timezone
 
+from local_runtime import relocated_path
+
 SCHEMA_VERSION = "2.0"
 # R42：与 convert_3d.ASPECT_SELF_CHECK_TOL_PCT 共享的契约，回归用例锁定相等。
 ASPECT_SELF_CHECK_TOL_PCT = 1.0
@@ -338,7 +340,8 @@ def _resolve_evidence_path(value, origin_path=None):
     if not isinstance(value, str) or not value:
         return None
     if os.path.isabs(value):
-        return os.path.normcase(os.path.abspath(value))
+        # 项目整体搬家后，旧根目录下的路径映射到当前项目（哈希校验照旧）
+        return os.path.normcase(os.path.abspath(relocated_path(value)))
     base = (os.path.dirname(os.path.abspath(origin_path))
             if origin_path else os.getcwd())
     return os.path.normcase(os.path.abspath(os.path.join(base, value)))

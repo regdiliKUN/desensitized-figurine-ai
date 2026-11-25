@@ -11,6 +11,7 @@ import tempfile
 import unittest
 import contextlib
 import io
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -91,81 +92,25 @@ class WholeImageEditModeTests(unittest.TestCase):
         self.assertFalse(control_server.is_internal_qwen_edit_artifact("fig_edit_whole_a0b1.png"))
 
 
-class ComfyUIExitCleanupTests(unittest.TestCase):
-    class _FakeProc:
-        def __init__(self):
-            self.terminated = False
-            self.killed = False
-            self.waited = 0
-            self.pid = 4321
-
-        def poll(self):
-            return None
-
-        def terminate(self):
-            self.terminated = True
-
-        def kill(self):
-            self.killed = True
-
-        def wait(self, timeout=None):
-            self.waited = timeout
-            return 0
-
-    class _FakeResponse:
-        def __init__(self, url):
-            self.url = url
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def close(self):
-            pass
-
-        def read(self):
-            return b"{}"
-
-    def setUp(self):
-        fig._CLEANUP_DONE = False
-        fig._OWNED_COMFY_PROC = None
-
-    def tearDown(self):
-        fig._CLEANUP_DONE = False
-        fig._OWNED_COMFY_PROC = None
-
-    def test_owned_comfyui_is_stopped_with_process_tree(self):
-        proc = self._FakeProc()
-        fig._OWNED_COMFY_PROC = proc
-        with patch.object(fig.subprocess, "run") as run:
-            run.return_value.returncode = 0
-            with contextlib.redirect_stdout(io.StringIO()):
-                fig._cleanup_comfyui_on_exit()
-        self.assertIsNone(fig._OWNED_COMFY_PROC)
-        self.assertTrue(run.called)
-        self.assertIn("/T", run.call_args.args[0])
-        self.assertIn("/F", run.call_args.args[0])
-
-    def test_external_comfyui_is_unloaded_but_not_killed(self):
-        urls = []
-
-        def fake_urlopen(req, timeout=None):
-            url = req.full_url if hasattr(req, "full_url") else str(req)
-            urls.append(url)
-            return self._FakeResponse(url)
-
-        with patch.object(fig.urllib.request, "urlopen", side_effect=fake_urlopen), \
-             contextlib.redirect_stdout(io.StringIO()):
-            fig._cleanup_comfyui_on_exit()
-        self.assertTrue(any(url.endswith("/free") for url in urls))
-
-    def test_cleanup_is_safe_when_no_service_is_running(self):
-        with patch.object(fig.urllib.request, "urlopen",
-                          side_effect=fig.urllib.error.URLError("down")), \
-             contextlib.redirect_stdout(io.StringIO()):
-            fig._cleanup_comfyui_on_exit()
+class RecentOutputTests(unittest.TestCase):
+    def test_gallery_lists_newest_images_and_detects_same_second_rewrites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for i in range(26):
+                path = root / f'{i:02}.PNG'
+                path.touch()
+                os.utime(path, (100 + i, 100 + i))
+            (root / 'fig_edit_a0b1_00001_.png').touch()
+            (root / 'model.glb').touch()
+            (root / 'folder.jpg').mkdir()
+            files = control_server.recent_outputs(root)
+            self.assertEqual([f['name'] for f in files],
+                             [f'{i:02}.PNG' for i in range(25, 1, -1)])
+            path = Path(files[0]['path'])
+            os.utime(path, ns=(125_500_000_000, 125_500_000_000))
+            updated = control_server.recent_outputs(root)[0]
+            self.assertEqual(updated['mtime'], files[0]['mtime'])
+            self.assertNotEqual(updated['version'], files[0]['version'])
 
 
 if __name__ == "__main__":

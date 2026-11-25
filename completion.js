@@ -236,7 +236,7 @@ async function showResult(path){
   const full=API+'/api/completion_image?path='+encodeURIComponent(path);
   const download=document.createElement('a');download.textContent='下载原尺寸 PNG';download.href=full+'&download=1';download.style.cssText='display:block;color:#c5baff;margin-top:6px';
   box.append(im,text,use,download);$('results').append(box);
-  const result=await api('/api/edit_preview',{path});im.src=result.image;
+  const result=await api('/api/completion_preview',{path});im.src=result.image;
   im.onclick=()=>{$('dialog-image').src=full;$('preview-dialog').showModal();};
 }
 async function poll(){
@@ -245,7 +245,12 @@ async function poll(){
     if(!jobId)return;const state=await api('/api/status');
     if(state.job_id!==jobId){$('generate').disabled=false;say('当前控制中心任务已改变；历史结果请在输出目录查看。');jobId=null;sessionStorage.removeItem('completion-job-id');return;}
     $('log').textContent=state.output||'等待生成引擎……';$('log').scrollTop=$('log').scrollHeight;
-    for(const line of (state.output||'').split(/\r?\n/)){const match=/^补全结果[：:]\s*(.+)$/.exec(line.trim());if(match)await showResult(match[1]);}
+    const candidates=state.artifacts?.candidate;
+    if(candidates){
+      for(const slot of ['1','2','3'])if(candidates[slot])await showResult(candidates[slot]);
+    }else{
+      for(const line of (state.output||'').split(/\r?\n/)){const match=/^补全结果[：:]\s*(.+)$/.exec(line.trim());if(match)await showResult(match[1]);}
+    }
     if(state.running){say('正在生成；完成后会显示结果和像素保护校验。');setTimeout(poll,2500);}
     else{$('generate').disabled=false;say(state.exit_code===0?'补全完成，保护区像素校验通过。请检查新生成部分的结构和接缝。':'生成失败，请查看运行日志。工程与标注已保留。');jobId=null;sessionStorage.removeItem('completion-job-id');}
   }catch(e){say('状态读取失败：'+e.message+'；任务可能仍在后台运行。');if(jobId)setTimeout(poll,5000);}

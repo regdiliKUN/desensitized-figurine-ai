@@ -1,0 +1,9 @@
+{
+ "description": "站姿：双臂放下 15° 并前抬 10°，手肘前弯 35°（双手收到身前）；右腿前迈 12°、膝微弯 15°",
+ "legs_fk": true,
+ "ctrl_rot": {
+  "FKShoulder_L": [0, 15, 10], "FKShoulder_R": [0, 15, 10],
+  "FKElbow_L": [0, 0, 35], "FKElbow_R": [0, 0, 35],
+  "FKHip_R": [0, 0, 12], "FKKnee_R": [0, 0, -15]
+ }
+}

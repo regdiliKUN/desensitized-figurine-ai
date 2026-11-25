@@ -149,6 +149,17 @@ class TestR58DownloadIntegrity(unittest.TestCase):
 class TestR59RetryAfter(unittest.TestCase):
     """429/5xx 的退避解析必须容忍秒数、HTTP-date、非法值与越界值。"""
 
+    def test_paid_submission_never_retries_an_ambiguous_response(self):
+        for error in (TimeoutError(), _http_error(503)):
+            with self.subTest(error=type(error).__name__), \
+                 mock.patch.object(mc, "api_key", return_value="dummy"), \
+                 mock.patch.object(mc.urllib.request, "urlopen", side_effect=error) as post, \
+                 mock.patch("time.sleep") as sleep:
+                with self.assertRaisesRegex(RuntimeError, "任务记录"):
+                    mc._request("POST", "/image-to-3d", {})
+                post.assert_called_once()
+                sleep.assert_not_called()
+
     def test_r59_seconds_clamp_and_fallback(self):
         self.assertAlmostEqual(mc._retry_after_seconds("12", 0), 12.0)
         self.assertAlmostEqual(mc._retry_after_seconds("99999", 0), 30.0)
