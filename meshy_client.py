@@ -9,7 +9,7 @@
 
 配置读取顺序：
     1) 环境变量 MESHY_API_KEY
-    2) E:\\AI\\meshy_config.json 的 api_key 字段
+    2) E:\\Figure AI\\meshy_config.json 的 api_key 字段
 API key 不会打印到日志里。
 """
 import argparse
@@ -54,7 +54,7 @@ def api_key():
     if not key:
         key = str(CONFIG.get("api_key", "")).strip()
     if not key:
-        raise RuntimeError("未配置 Meshy API key：请设置环境变量 MESHY_API_KEY 或填写 E:\\AI\\meshy_config.json")
+        raise RuntimeError("未配置 Meshy API key：请设置环境变量 MESHY_API_KEY 或填写 E:\\Figure AI\\meshy_config.json")
     return key
 
 

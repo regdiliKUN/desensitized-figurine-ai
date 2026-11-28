@@ -12,7 +12,7 @@ from pathlib import Path
 # Windows 默认 GBK 会读失败（直接命令行启动时实测；经 garment_cli 启动时它已设好）
 os.environ.setdefault("PYTHONUTF8", "1")
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent          # E:\AI\garment
+PROJECT_ROOT = Path(__file__).resolve().parent.parent          # E:\Figure AI\garment
 GC_ROOT = PROJECT_ROOT / "third_party" / "GarmentCode"
 OUTPUT_ROOT = PROJECT_ROOT / "output"
 BODIES_DIR = GC_ROOT / "assets" / "bodies"

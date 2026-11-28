@@ -37,7 +37,7 @@
 ## 三、目录结构（本仓库）
 
 ```
-E:\AI\
+E:\Figure AI\
 ├── Figure AI.exe           ← 桌面程序（原生窗口，本机构建，不入库）
 ├── desktop_app.py          ← 桌面程序源码（pywebview + WebView2）
 ├── build_exe.bat           ← 构建 Figure AI.exe
@@ -143,7 +143,7 @@ python fig.py print "model.glb" --model-height 100 --base 0.03 --strict-watertig
 ### 7.1 安装 ComfyUI
 
 ```bash
-cd E:\AI
+cd "E:\Figure AI"
 git clone https://github.com/comfyanonymous/ComfyUI
 cd ComfyUI
 python -m venv venv
@@ -170,7 +170,7 @@ ollama pull qwen3:27b
 
 ### 7.4 安装 Hunyuan3D
 
-参照 [Hunyuan3D](https://github.com/Tencent/Hunyuan3D-2) 官方仓库安装到 `E:\AI\ComfyUI\custom_nodes\` 下。
+参照 [Hunyuan3D](https://github.com/Tencent/Hunyuan3D-2) 官方仓库安装到 `E:\Figure AI\ComfyUI\custom_nodes\` 下。
 
 ---
 

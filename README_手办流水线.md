@@ -576,7 +576,7 @@ python fig.py edit_image "输入.png" "把背景换成浅蓝渐变" --method ai
 ## 七之六、Meshy 云端 3D（一键切换，本地 / 云 / 自动）
 ### 🔑 填写 / 更换 API key（启动器内）
 「全自动生成手办」卡片里 Meshy 余额那一行有 **「🔑 填写/更换 API Key」** 按钮：
-- 粘贴 Meshy 控制台生成的 key → **保存并测试**（写进 `E:\AI\meshy_config.json`，页面只显示 `msy_xx…xxxx`，不回显明文）；
+- 粘贴 Meshy 控制台生成的 key → **保存并测试**（写进 `E:\Figure AI\meshy_config.json`，页面只显示 `msy_xx…xxxx`，不回显明文）；
 - 支持 **测试连接**（查余额）、**清除 Key**；换新号时直接粘新 key 保存即可；
 - 页面余额显示同步刷新；环境变量 `MESHY_API_KEY` 仍可覆盖文件里的 key。
 
@@ -596,7 +596,7 @@ python fig.py edit_image "输入.png" "把背景换成浅蓝渐变" --method ai
 | `POST /image-to-image` | **已接入** `generate_multi_view=true`，自动生成 front/side/back 参考 |
 | `POST /remesh` / `repair-printability` / `analyze-printability` | 重网格、打印修复，可后续按需接 |
 
-**配置**：`E:\AI\meshy_config.json`（已加入 `.gitignore`，不会被 git 提交）：
+**配置**：`E:\Figure AI\meshy_config.json`（已加入 `.gitignore`，不会被 git 提交）：
 
 ```json
 { "api_key": "msy_...", "ai_model": "meshy-7.1", "geometry_resolution": "standard",
@@ -645,7 +645,7 @@ python fig.py image_print 图.png --engine meshy-mv \
 - mesh-only 默认 remesh 输出 **30,879 面 / 2.0MB**；`--meshy-poly 300000` 输出 **309,699 面 / 9.7MB**；
 - Meshy 网格**非水密**，`fig.py print` 对 Meshy 模型会自动加 `--solidify --pitch 0.002`，
   实测输出 148 万面、水密通过、STL 约 74MB（150mm 成品）；
-- 结果文件保留在 `E:\AI\ComfyUI\output\fig_meshy_*`，预览图 `*_preview.png`。
+- 结果文件保留在 `E:\Figure AI\ComfyUI\output\fig_meshy_*`，预览图 `*_preview.png`。
 
 **限制（照实写）**：
 1. Meshy 云端只保留结果 **3 天**，下载 URL 是带签名的临时链接 → 必须下载后存本地（已自动下载）。
@@ -687,7 +687,7 @@ python fig.py multiview 主图.jpg --views right --refs out/front.png out/front_
     python fig.py mv3d 主图.png --stage render --glb 粗模.glb --views front back left right
     ```
     依赖：本机已装 **Blender 5.2**（脚本自动找 `C:\Program Files\Blender Foundation\*\blender.exe`，
-    也可在 `meshy_config.json` 里配 `blender_exe`）。渲染脚本：`E:\AI\render_views.py`。
+    也可在 `meshy_config.json` 里配 `blender_exe`）。渲染脚本：`E:\Figure AI\render_views.py`。
     ⚠️ 输入必须是**有立体感的图**（手办渲染/实拍）：如果是"平面立牌照片/插画"，3D 重建会得到一张薄片，
     脚本会打印"粗模非常扁"的警告——先用「图生图」把立牌照转成手办渲染图，再走 3D 定格。
   - **🖼️ 纯 AI 重绘**：Qwen 直接"想象"其它角度。快，但复杂姿势/道具（如泳圈）可能被改掉，只适合简单姿态。

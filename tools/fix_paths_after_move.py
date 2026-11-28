@@ -7,6 +7,7 @@
 本项目自身代码都按文件所在目录定位，不需要修改；需要修复的只有：
   - garment/.venv 里 pip 可编辑安装留下的 .pth / finder / direct_url.json / activate 脚本
   - garment 设计文件（*.yaml）里记录的素体、立绘路径
+  - garment/output 运行目录里的 job/result 记录（姿势过渡、layer_sweep 会读回绝对路径）
 历史交付记录（print_ready/ 下的 *.json / *.log）被证据索引按 SHA256 登记，不能改写，保持原样。
 """
 import argparse
@@ -22,6 +23,9 @@ TARGETS = (
     'garment/.venv/Scripts/*.ps1',
     'garment/designs/**/*.yaml',
     'garment/gc_pipeline/designs/**/*.yaml',
+    # 解算运行目录里的 job/result 记录：姿势过渡、layer_sweep 会读回其中的绝对路径
+    'garment/output/**/*.json',
+    'garment/output/**/*.yaml',
 )
 
 

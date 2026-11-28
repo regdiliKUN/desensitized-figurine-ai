@@ -77,7 +77,7 @@ def _cleanup_comfyui_on_exit():
         _stop_owned_comfyui()
 
 
-# ★ 程序代码 + ComfyUI + 模型权重在 SSD (E:\AI) 加速推理
+# ★ 程序代码 + ComfyUI + 模型权重在 SSD (E:\Figure AI) 加速推理
 #   输出文件（出图/3D模型）也在 SSD（ComfyUI/output 默认就在 ComfyUI 下）
 #   最终成品（STL/3MF）可转存到 HDD (I:\AI\最终成品) 不影响速度
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -2177,7 +2177,7 @@ def _cmd_model_local(a):
 
 # ---------------------------------------------------------------- Meshy 云 3D
 def _meshy_settings(a):
-    r"""合并 CLI 参数与 E:\AI\meshy_config.json 配置。"""
+    r"""合并 CLI 参数与 E:\Figure AI\meshy_config.json 配置。"""
     import meshy_client
     cfg = getattr(meshy_client, "CONFIG", {}) or {}
     ai_model = getattr(a, "meshy_model", None) or cfg.get("ai_model") or meshy_client.DEFAULT_MODEL

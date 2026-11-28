@@ -1,12 +1,12 @@
 # 手办服装自动解算（garment）
 
 目标：素体 OBJ + 角色立绘多视图 → 自动生成洛丽塔类服装版片 → Warp 布料解算 → 后处理 → 可打印 STL，
-接入 `E:\AI` 手办 AI 流水线。方案与决策见交接文档《服装解算自动化_对话交接.md》。
+接入 `E:\Figure AI` 手办 AI 流水线。方案与决策见交接文档《服装解算自动化_对话交接.md》。
 
 ## 目录
 
 ```
-E:\AI\garment\
+E:\Figure AI\garment\
 ├── .venv\                     Python 3.9 虚拟环境（pygarment + 自编译 Warp）
 ├── gc_pipeline\               ★ 本项目代码
 │   ├── gcenv.py               GarmentCode 运行环境（切工作目录/sys.path）
@@ -37,8 +37,8 @@ E:\AI\garment\
 ## 常用命令
 
 ```powershell
-cd E:\AI\garment\gc_pipeline
-$py = "E:\AI\garment\.venv\Scripts\python.exe"
+cd "E:\Figure AI\garment\gc_pipeline"
+$py = "E:\Figure AI\garment\.venv\Scripts\python.exe"
 
 # 新素体：自动测量 + 分区 + 安装到 GarmentCode（会统一缩放到 1.65m 解算）
 & $py body_measure.py measure D:\path\body.obj --name anime01
@@ -339,7 +339,7 @@ v8（以上两项 + 姿势用 `test_bodies\raw\body_e2e2_charaA.mb` 骨骼）：
 
 ## 接入手办 AI 流水线
 
-**命令行**（在 `E:\AI` 下，系统 Python 即可；内部会切到 garment 自己的 `.venv`）：
+**命令行**（在 `E:\Figure AI` 下，系统 Python 即可；内部会切到 garment 自己的 `.venv`）：
 ```powershell
 python fig.py garment "I:/建模资产库/02_模型库/maya女性素体.mb" --art 正面.png 侧面_left.png 背面_back.png --pose stand_hands_front
 python fig.py doctor      # 第 [7] 项检查 Warp/GarmentCode、Blender、mayapy
@@ -354,7 +354,7 @@ python fig.py doctor      # 第 [7] 项检查 Warp/GarmentCode、Blender、mayap
 质检闭环 →（可选）姿势过渡（`--auto-amp`）→ 交付 `服装_<名>_<时间>_<高度>.stl` + `print.png` / `layers.png` / `qc_report.json`。
 最后一行 `[GARMENT_RESULT] {json}` 供程序解析。`fig.py garment` 启动前会请求 ComfyUI 释放显存。
 
-**仓库**：`E:\AI` 的 `.gitignore` 已忽略 garment 的 `.venv`、`third_party`、`output`、`test_bodies`（含素体原文件）、自动生成的设计文件；
+**仓库**：`E:\Figure AI` 的 `.gitignore` 已忽略 garment 的 `.venv`、`third_party`、`output`、`test_bodies`（含素体原文件）、自动生成的设计文件；
 对第三方仓库的本地修改导出在 `garment/patches/`（`git apply` 回去即可）。
 
 待做：镂空省树脂、配饰支线。
