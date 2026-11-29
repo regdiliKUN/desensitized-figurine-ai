@@ -216,6 +216,59 @@ def recent_outputs(directory):
              'version': f'{ns}-{size}'} for ns, name, path, size in latest]
 
 
+def _parse_caption_json(text):
+    """把视觉模型的自由文本解析成 CAPTION_FIELDS 结构（移植自 AI3D multimodal.parseCaption）。
+
+    Ollama 带 ``format`` 时通常直接返回 JSON，但 7B 级模型仍会：
+    ① 把对象裹进 ```json 围栏；② 先说一句引导语再给围栏；③ 把字段名写成中文。
+    旧实现只做 ``json.loads``，这三种情况全部报"不完整的描述"。
+    这里按 宽松度递增 的顺序尝试：直接解析 → 去围栏 → 抓第一个 {...} → 中文键名映射。
+    全部失败才返回 None，由调用方给出可操作的错误。
+    """
+    raw = str(text or '').strip()
+    if not raw:
+        return None
+    candidates = [raw, re.sub(r'^```(?:json)?\s*|\s*```$', '', raw).strip()]
+    fenced = re.search(r'```(?:json)?\s*([\s\S]*?)\s*```', raw)
+    if fenced:
+        candidates.append(fenced.group(1).strip())
+    brace = re.search(r'\{[\s\S]*\}', raw)
+    if brace:
+        candidates.append(brace.group(0))
+    data = None
+    for candidate in candidates:
+        if not candidate.startswith('{'):
+            continue
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            data = parsed
+            break
+    if data is None:
+        return None
+    # 中文字段名 → 英文（模型偶尔会按提示语言改写键名）
+    aliases = {'主体': 'subject', '姿势': 'pose', '姿态': 'pose', '头发与面部': 'hair_and_face',
+               '头发': 'hair_and_face', '面部': 'hair_and_face', '服装': 'clothing', '衣服': 'clothing',
+               '配饰': 'accessories', '饰品': 'accessories', '风格与构图': 'style_and_composition',
+               '风格': 'style_and_composition', '构图': 'style_and_composition'}
+    out = {}
+    for key, value in data.items():
+        name = aliases.get(str(key).strip().casefold(), None) or aliases.get(str(key).strip())
+        name = name or (str(key).strip().casefold() if str(key).strip().casefold() in CAPTION_FIELDS else None)
+        if not name:
+            continue
+        # 单个字符串也接受——clean_caption 要求 list，这里包一层
+        if isinstance(value, str):
+            value = [value] if value.strip() else []
+        if isinstance(value, list):
+            merged = out.get(name, [])
+            merged.extend(v for v in value if isinstance(v, str))
+            out[name] = merged
+    return out or None
+
+
 def clean_caption(data):
     if not isinstance(data, dict):
         raise ValueError('识图结果格式不正确，请重试或手动输入')
@@ -571,10 +624,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise ValueError(f'本地视觉模型出错（HTTP {exc.code}）；请确认 qwen2.5vl:7b 可用') from exc
                 except (urllib.error.URLError, TimeoutError) as exc:
                     raise ValueError('无法连接本地视觉模型或识别超时，请检查 Ollama 是否运行') from exc
-                try:
-                    details = json.loads(result.get('response', ''))
-                except (json.JSONDecodeError, TypeError) as exc:
-                    raise ValueError('识图返回了不完整的描述，请重试或手动输入') from exc
+                details = _parse_caption_json(result.get('response', ''))
+                if details is None:
+                    raise ValueError('识图返回了不完整的描述，请重试或手动输入')
                 prompt = clean_caption(details)
                 self.send_json({'prompt': prompt}); return
             if route == '/api/edit_preview':

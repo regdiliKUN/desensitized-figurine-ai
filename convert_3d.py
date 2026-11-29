@@ -301,7 +301,29 @@ def apply_file_verification(verdict, fv):
     return out
 
 
-def drop_floating_parts(mesh):
+# 移植自 AI3D blender/postprocess.py 的两个几何常量（同一语义只允许一个写点）
+SHELL_VOLUME_RATIO = 0.02       # 薄壳告警：实体体积 < 包围盒 × 2%
+
+
+def height_basis_extent(ext, basis="z"):
+    """``--height`` 缩放时以哪条边为"高度"（纯函数，便于回归测试）。
+
+    ``z``（默认）：扶正后按 Z 轴高度——手办竖立时正确，R29 原行为。
+    ``auto``：按最大边。移植自 AI3D ``scale_plan``。AI3D 原版写成
+    ``z if z > max(x,y)*1.2 else max(x,y,z)``，但 z 大于 max(x,y)×1.2 时必然也是最大边，
+    两个分支返回同一个值——条件在数学上是冗余的，整个函数恒等于 ``max(x,y,z)``。
+    这里直接取最大边，不再携带那个空转的 1.2 阈值。
+    扁平浮雕 100×100×40 按 z=40 缩放到 80 mm 会把最大边放大到 200 mm；auto 把它放大到 80 mm。
+    """
+    ext = np.asarray(ext, dtype=float).reshape(-1)
+    if ext.shape[0] < 3 or not np.all(np.isfinite(ext[:3])):
+        return 0.0
+    if basis == "auto":
+        return float(ext.max())
+    return float(ext[2])
+
+
+def drop_floating_parts(mesh, keep_parts_ratio=0.0):
     """R29：剔除与主实体不相连的悬空闭合壳，只保留面数最多的连通块。
 
     Blender 体素重建会在发丝断环、薄壁附近留下互不相连的微小闭合体；
@@ -309,13 +331,20 @@ def drop_floating_parts(mesh):
     从未进入验收口径。这里按**拓扑连通性**而不是面数阈值剔除：能连到
     主体的发丝细节一定属于最大连通块，不受影响；被删的只有悬空碎料。
 
+    ``keep_parts_ratio > 0`` 时同时保留面数 ≥ 主块面数 × ratio 的独立部件
+    （分离的道具、底座、手持物）。阈值语义移植自 AI3D ``keep_components``
+    的 ≥1% 策略：按**相对主块的比例**而非绝对面数，1/200 面的小饰件在大模型
+    上仍是"真部件"，在 1 万面的小模型上才是碎屑。默认 0.0 = 旧行为。
+
     返回 ``(网格, info)``。任何异常、空网格、或清理后主体不再闭合/体积
     非正时都原样回退并写明原因 —— 绝不为了"干净"把主体弄坏。
     """
     import trimesh
 
+    keep_ratio = max(0.0, min(float(keep_parts_ratio or 0.0), 1.0))
     info = {
         "enabled": True, "accepted": False, "reason": None,
+        "keep_parts_ratio": keep_ratio,
         "connected_parts_before": None, "connected_parts_after": None,
         "faces_before": int(len(mesh.faces)), "faces_after": int(len(mesh.faces)),
         "removed_parts": 0, "removed_faces": 0,
@@ -335,17 +364,26 @@ def drop_floating_parts(mesh):
             return mesh, info
         part_faces = [int(len(q.faces)) for q in parts]
         main_idx = int(np.argmax(part_faces))
-        main = parts[main_idx]
         main_faces = part_faces[main_idx]
+        # keep_parts_ratio=0 → 只留主块（R29 原行为）；>0 → 另收相对主块够大的独立部件
+        keep_idx = [main_idx]
+        if keep_ratio > 0:
+            keep_idx = [i for i, n in enumerate(part_faces) if n >= main_faces * keep_ratio]
+            if main_idx not in keep_idx:
+                keep_idx.append(main_idx)
+        removed_idx = [i for i in range(len(parts)) if i not in keep_idx]
         removed_vol = 0.0
-        for i, q in enumerate(parts):
-            if i == main_idx:
-                continue
-            v = float(q.volume)
+        for i in removed_idx:
+            v = float(parts[i].volume)
             if np.isfinite(v):
                 removed_vol += abs(v)
-        cleaned = trimesh.Trimesh(vertices=main.vertices.copy(),
-                                  faces=main.faces.copy(), process=True)
+        if len(keep_idx) == 1:
+            kept = parts[keep_idx[0]]
+        else:
+            # 多部件保留：不能用 process=True 把恰好贴点的两个部件焊到一起
+            kept = trimesh.util.concatenate([parts[i] for i in keep_idx])
+        cleaned = trimesh.Trimesh(vertices=kept.vertices.copy(),
+                                  faces=kept.faces.copy(), process=(len(keep_idx) == 1))
         if len(cleaned.faces) == 0 or not bool(np.all(np.isfinite(cleaned.vertices))):
             info["reason"] = "剔除后网格为空或含非有限坐标，回退原网格"
             return mesh, info
@@ -354,13 +392,22 @@ def drop_floating_parts(mesh):
             info["reason"] = "剩余主体非闭合或体积非正，回退原网格"
             return mesh, info
         remaining = cleaned.split(only_watertight=False)
+        if keep_ratio == 0:
+            # 默认路径：字段与 R29 原实现逐字节一致，不改既有报告口径
+            removed_parts, removed_faces = len(parts) - 1, int(info["faces_before"] - main_faces)
+            reason = f"保留最大连通块，剔除 {removed_parts} 个悬空碎块"
+        else:
+            removed_parts = len(removed_idx)
+            removed_faces = int(sum(part_faces[i] for i in removed_idx))
+            reason = (f"保留 {len(keep_idx)} 个部件（≥主块 {keep_ratio:.1%}），"
+                       f"剔除 {removed_parts} 个悬空碎块")
         info.update({
             "accepted": True,
-            "reason": f"保留最大连通块，剔除 {len(parts) - 1} 个悬空碎块",
+            "reason": reason,
             "connected_parts_after": len(remaining),
             "faces_after": int(len(cleaned.faces)),
-            "removed_parts": len(parts) - 1,
-            "removed_faces": int(info["faces_before"] - main_faces),
+            "removed_parts": removed_parts,
+            "removed_faces": removed_faces,
             "removed_volume_mm3": round(removed_vol, 6),
             "main_body_face_ratio": round(main_faces / max(info["faces_before"], 1), 6),
             "watertight_after": True,
@@ -923,6 +970,22 @@ def print_diagnostic(m):
     except Exception:
         pass
 
+    # 7) 薄壳告警（移植自 AI3D voxelShellWarning）：体素/拓扑重建后若实体体积
+    #    不到包围盒的 2%，多半是把表面重建成了一层皮；切片软件会按壁厚 0 处理。
+    #    只对闭合体判断——开放网格的有符号体积没有物理意义。
+    try:
+        if wt and bool(m.is_volume):
+            bbox_vol = float(np.prod(np.maximum(ext, 1e-9)))
+            vol = abs(float(m.volume))
+            fill = vol / bbox_vol if bbox_vol > 0 else 0.0
+            if 0 < fill < SHELL_VOLUME_RATIO:
+                warnings.append(f"⚠ 体积仅为包围盒的 {fill:.1%}（<{SHELL_VOLUME_RATIO:.0%}），"
+                                f"疑似薄壳，请在切片软件检查实体壁厚")
+            else:
+                print(f"  ✓ 实体填充率: {fill:.1%}（包围盒）")
+    except Exception:
+        pass
+
     for w in warnings:
         print(f"  {w}")
     for i in issues:
@@ -1045,6 +1108,9 @@ def main():
                          "实测在非流形网格上提前平滑会产生坑点/尖刺")
     ap.add_argument("--height", type=float, default=0.0,
                     help="成品高度(mm)。指定后按模型实际高度自动缩放，取代 --scale")
+    ap.add_argument("--height-basis", choices=["z", "auto"], default="z",
+                    help="按 --height 缩放时的基准边：z=按 Z 轴高度（默认，手办竖立时正确）；"
+                         "auto=按最大边——扁平浮雕用 z 会把最大边放大 2 倍以上")
     # ★★ 手板制作增强参数 ★★
     ap.add_argument("--orient", action="store_true", default=True,
                     help="自动扶正朝向（使模型竖立在 Z 轴上）。默认开启")
@@ -1093,6 +1159,9 @@ def main():
     # R29：R28 只能告警的悬空碎块，现在可在导出前剔除、或作为硬门禁拒绝。
     ap.add_argument("--drop-floating-parts", action="store_true",
                     help="导出前剔除与主实体不相连的悬空闭合壳（只保留最大连通块）")
+    ap.add_argument("--keep-parts-ratio", type=float, default=0.0,
+                    help="配合 --drop-floating-parts：面数 >= 主块×该比例的独立部件也保留（如 0.01），"
+                         "用于分离的道具/底座；默认 0 = 只留最大块")
     ap.add_argument("--strict-single-body", action="store_true",
                     help="落地 STL 必须是单一连通实体，否则验收 FAIL 并返回非零（仅对 stl 生效）")
     a = ap.parse_args()
@@ -1330,8 +1399,12 @@ def _convert(a, base, outdir, destination, started):
     # 6) 按成品高度缩放（商业手办最实用的参数）
     if a.height > 0:
         v0 = np.asarray(m.vertices)
+        ext0 = v0.max(axis=0) - v0.min(axis=0)
         # ★ 修复：扶正后高度在 Z 轴，不是 Y 轴
-        h = float(v0[:, 2].max() - v0[:, 2].min())
+        basis = getattr(a, "height_basis", "z")
+        h = height_basis_extent(ext0, basis)
+        if basis == "auto" and h != float(ext0[2]):
+            print(f"[*] --height-basis auto：Z 不是主方向 {np.round(ext0, 2).tolist()}，改按最大边缩放")
         if h > 0:
             sc = a.height / h
             m.apply_scale(sc)
@@ -1427,7 +1500,7 @@ def _convert(a, base, outdir, destination, started):
     #      否则又会出现「报告说的是内存副本、成品是另一个东西」的 R27 类缺陷。
     geometry_cleanup = None
     if a.drop_floating_parts:
-        m, geometry_cleanup = drop_floating_parts(m)
+        m, geometry_cleanup = drop_floating_parts(m, keep_parts_ratio=a.keep_parts_ratio)
         print(f"[*] 连通块清理: 采用={geometry_cleanup['accepted']}  "
               f"{geometry_cleanup['connected_parts_before']} -> "
               f"{geometry_cleanup['connected_parts_after']} 块，"

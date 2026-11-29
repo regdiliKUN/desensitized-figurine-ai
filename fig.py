@@ -292,6 +292,41 @@ def _collides(llm_tag, dict_tags):
 
 
 
+# ------------------------------------------------- 可打印性领域知识（移植自 AI3D PROMPT_RULES）
+# AI3D multimodal.mjs 的 PROMPT_RULES 用 5 条规则在**提交前**告诉用户"这种描述转 3D 一定会翻车"。
+# Figure AI 已有背景板检测（生成后）和 _drop_color_blobs（分离阶段），但缺这两条
+# 与"打印物理"直接相关的知识。只警告、不拦截、不改提示词——用户仍可照原样提交。
+_DOMAIN_RULES = (
+    ("THIN_FEATURE", "细长结构",
+     r"链条|铁链|锁链|细丝|蛛丝|薄膜|琴弦|铁丝|whip|chain|wire|spider\s*web|membrane|thin\s+(strand|ribbon)",
+     "细于 0.4 mm 的独立结构在光固化树脂里容易断裂或根本显影不出；Hunyuan3D 也会把它们糊成片。"
+     "建议加粗、与主体粘连，或直接去掉。（连着头皮的头发不算，规则故意不匹配「发丝」）"),
+    ("NON_PRINTABLE_MATERIAL", "透明/发光",
+     r"透明|玻璃|水晶|发光|光效|粒子|烟雾|火焰|玻璃质感|transparent|translucent|glass|crystal|glow(ing)?|particle|smoke|flame",
+     "透明与发光在实体打印里没有对应表达，单图重建会把它们填成实心块（玻璃杯变成玻璃柱）。"
+     "若要透明效果，建议后期上色而非指望几何。"),
+)
+
+
+def prompt_domain_warnings(text):
+    """返回 [(code, tag, message)]；text 可为中文描述或英文 tags。空/无命中返回 []。"""
+    out = []
+    probe = str(text or "")
+    for code, tag, pattern, message in _DOMAIN_RULES:
+        if re.search(pattern, probe, re.I):
+            out.append((code, tag, message))
+    return out
+
+
+def print_domain_warnings(text, where=""):
+    """打印可打印性警告；永不抛错、永不阻断。"""
+    try:
+        for code, tag, message in prompt_domain_warnings(text):
+            print(f"[!] 可打印性提示（{tag}）：{message}", flush=True)
+    except Exception:  # noqa: BLE001 - 提示功能绝不能影响主流程
+        pass
+
+
 # ----------------------------------------------------------------- 文本大脑
 def brain_prompt(desc, model=DEFAULT_BRAIN, system=None, quiet=False):
     """中文描述 → 英文 tags 提示词。
@@ -2419,6 +2454,7 @@ def cmd_model(a):
     """3D 引擎分发：hunyuan（本地）/ meshy（云）/ meshy-mv（云多视图）/ auto。"""
     global _LAST_ENGINE_USED
     _LAST_ENGINE_USED = None
+    print_domain_warnings(getattr(a, "prompt", "") or getattr(a, "desc", "") or "")
     engine = getattr(a, "engine", "hunyuan") or "hunyuan"
     if engine == "meshy":
         return cmd_model_meshy(a)
