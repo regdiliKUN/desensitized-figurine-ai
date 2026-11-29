@@ -16,6 +16,7 @@
 - **图生图 img2img**：参考图 + 提示词重绘，强度可调（`--strength`）
 - **手板制作增强**：自动扶正、加底座、抽壳、水密/尺寸/朝向诊断
 - **参考图处理**：按肤色和位置生成遮挡图；`restore` 可用参考图向模型投影纹理
+- **姿势捕捉**：参考图上传 AnimChar 云端识别姿势（Mixamo 骨架，每张约 1 积分，Key 存 `animchar_config.json`），本地 Blender 自动绑定并套用到角色模型（`pose_capture.py` / `pose_apply_blender.py`）；OBJ 输入另出顶点顺序不变的 `*_ZBrush.obj`，供 ZBrush 转置大师 TPose > SubT 套回高模
 - **控制中心**：通过本地服务操作出图、图生图、图生 3D、打印转换、打开文件夹、环境自检、参考图遮挡和纹理投影
 
 ---

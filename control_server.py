@@ -328,6 +328,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_json({'ok': True, 'has_key': bool(key), 'masked': masked,
                             'ai_model': cfg.get('ai_model') or 'meshy-7.1',
                             'source': 'env' if os.environ.get('MESHY_API_KEY') else 'file'}); return
+        if route == '/api/animchar_config':
+            import animchar_client
+            keys = animchar_client.api_keys()
+            self.send_json({'ok': True, 'has_key': bool(keys), 'count': len(keys),
+                            'masked': (animchar_client.mask(keys[0]) + (f' 等 {len(keys)} 个账号' if len(keys) > 1 else '')) if keys else ''}); return
+        if route == '/api/animchar_accounts':
+            # 实时查询每个账号的积分（并发，约 1~3 秒）
+            import animchar_client
+            accounts = animchar_client.accounts_status()
+            self.send_json({'ok': True, 'accounts': accounts, 'cost': animchar_client.COST_PER_IMAGE,
+                            'total': sum(a['credits'] or 0 for a in accounts)}); return
         if route == '/api/meshy_balance':
             try:
                 import sys as _sys
@@ -397,7 +408,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if folder == 'comfyui':
                     # 桌面窗口里 window.open 不可靠，交给系统默认浏览器打开 ComfyUI 网页
                     webbrowser.open('http://127.0.0.1:8188/'); self.send_json({'ok': True}); return
-                dirs = {'output': ROOT/'ComfyUI'/'output', 'print':Path(FINAL_DIR), 'project':ROOT}
+                dirs = {'output': ROOT/'ComfyUI'/'output', 'print':Path(FINAL_DIR), 'project':ROOT, 'pose': ROOT/'ComfyUI'/'output'/'pose'}
                 if folder not in dirs: raise ValueError('未知目录')
                 target = dirs[folder]; target.mkdir(parents=True,exist_ok=True); os.startfile(str(target)); self.send_json({'ok':True}); return
             if route == '/api/reveal':
@@ -456,6 +467,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.send_json({'ok': True, 'balance': balance}); return
                 except Exception as exc:  # noqa: BLE001
                     self.send_json({'ok': False, 'error': str(exc)}); return
+            if route == '/api/animchar_config':
+                import animchar_client
+                action = str(body.get('action', 'test'))
+                if action in ('save', 'add'):
+                    # 可一次粘贴多个密钥（换行 / 逗号 / 空格分隔），追加到账号列表末尾
+                    raw = str(body.get('api_key', '') or body.get('keys', ''))
+                    keys = [k for k in re.split(r'[\s,;，；]+', raw) if k]
+                    if not keys:
+                        raise ValueError('请填写 API key')
+                    bad = [k for k in keys if not animchar_client.valid_key(k)]
+                    if bad:
+                        raise ValueError(f'有 {len(bad)} 个 key 格式不对（应为 AnimChar 账号设置里的密钥）')
+                    added, total = animchar_client.add_keys(keys)
+                    self.send_json({'ok': True, 'added': added, 'skipped': len(keys) - added, 'count': total}); return
+                if action == 'remove':
+                    try: index = int(body.get('index'))
+                    except (TypeError, ValueError): raise ValueError('无效的账号')
+                    self.send_json({'ok': True, 'count': animchar_client.remove_key(index)}); return
+                if action == 'clear':
+                    cfg = animchar_client.load_config()
+                    cfg.pop('api_key', None); cfg.pop('api_keys', None)
+                    animchar_client.save_config(cfg)
+                    self.send_json({'ok': True, 'count': 0}); return
+                try:
+                    self.send_json({'ok': True, 'credits': animchar_client.credits()[0]}); return
+                except animchar_client.AnimCharError as exc:
+                    self.send_json({'ok': False, 'error': str(exc)}); return
             if route == '/api/mesh_info':
                 path = str(body.get('path', ''))
                 if not os.path.isfile(path):
@@ -481,7 +519,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 from tkinter import filedialog
                 root=tk.Tk(); root.withdraw(); root.attributes('-topmost',True)
                 try:
-                    kind=body.get('kind'); types=[('图片','*.png *.jpg *.jpeg *.webp'),('所有文件','*.*')] if kind == 'image' else ([('素体（Maya/OBJ）','*.mb *.ma *.obj'),('所有文件','*.*')] if kind == 'body' else [('3D 模型','*.glb *.gltf *.obj *.stl *.ply *.3mf'),('所有文件','*.*')])
+                    kind=body.get('kind'); types=[('图片','*.png *.jpg *.jpeg *.webp'),('所有文件','*.*')] if kind == 'image' else ([('素体（Maya/OBJ）','*.mb *.ma *.obj'),('所有文件','*.*')] if kind == 'body' else ([('角色模型','*.obj *.fbx *.glb *.gltf *.stl'),('所有文件','*.*')] if kind == 'character' else ([('姿势文件','*.glb'),('所有文件','*.*')] if kind == 'pose' else [('3D 模型','*.glb *.gltf *.obj *.stl *.ply *.3mf'),('所有文件','*.*')])))
                     if body.get('multiple'):
                         paths=filedialog.askopenfilenames(parent=root,title='选择图片（可多选）',filetypes=types,initialdir=str(ROOT/'ComfyUI'/'output'))
                         chosen=list(paths)
@@ -576,8 +614,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json({'poses': _garment_poses()}); return
             if route == '/api/run':
                 mode=body['mode']
-                if mode not in ('auto','img','i2i','model','print','doctor','desensitize','restore','image_print','edit_image','multiview','mv3d_build','mv3d_render','mv3d_repaint','model_edit','complete_image','garment'): raise ValueError('不支持的操作')
+                if mode not in ('auto','img','i2i','model','print','doctor','desensitize','restore','image_print','edit_image','multiview','mv3d_build','mv3d_render','mv3d_repaint','model_edit','complete_image','garment','pose'): raise ValueError('不支持的操作')
                 args=[str(PY),'-u',str(ROOT/'fig.py'),mode]
+                if mode == 'pose':
+                    # 姿势捕捉：参考图 →（云端 AnimChar）姿势 →（本地 Blender）套到角色模型
+                    args = [str(PY), '-u', str(ROOT/'pose_capture.py')]
+                    image = str(body.get('image', '') or '')
+                    pose_glb = str(body.get('pose_glb', '') or '')
+                    if pose_glb:
+                        if not os.path.isfile(pose_glb) or not pose_glb.lower().endswith('.glb'):
+                            raise ValueError('请选择存在的姿势文件（.glb）')
+                        args += ['--pose-glb', pose_glb]
+                    else:
+                        if not os.path.isfile(image) or os.path.splitext(image)[1].lower() not in ('.png', '.jpg', '.jpeg'):
+                            raise ValueError('请选择参考图（AnimChar 只接受 .png / .jpg）')
+                        import animchar_client
+                        if not animchar_client.api_keys():
+                            raise ValueError('请先在「系统与设置」填写 AnimChar API Key')
+                        args += ['--image', image]
+                        if body.get('standard'): args.append('--standard')
+                        if body.get('optimize'): args.append('--optimize')
+                    mesh = str(body.get('mesh', '') or '')
+                    if mesh:
+                        if not os.path.isfile(mesh) or os.path.splitext(mesh)[1].lower() not in ('.obj', '.fbx', '.glb', '.gltf', '.stl'):
+                            raise ValueError('角色模型须为 .obj / .fbx / .glb / .stl')
+                        args += ['--mesh', mesh]
+                    order_ref = str(body.get('order_ref', '') or '')
+                    if order_ref:
+                        if not os.path.isfile(order_ref) or not order_ref.lower().endswith('.obj'):
+                            raise ValueError('顶点顺序参考须为 .obj')
+                        args += ['--order-ref', order_ref]
+                    try: rot = float(body.get('rotate_z', 0) or 0)
+                    except (TypeError, ValueError): raise ValueError('无效的旋转角度')
+                    if rot not in (0, 90, 180, 270): raise ValueError('旋转角度只能是 0/90/180/270')
+                    if rot: args += ['--rotate-z', str(rot)]
+                    if body.get('upright') is False: args.append('--no-upright')
+                    name = re.sub(r'[^\w\-]', '_', str(body.get('name', '') or ''))[:40]
+                    if name: args += ['--name', name]
                 if mode == 'garment':
                     # 服装解算：素体 + 立绘多视图 →（可选姿势过渡）→ STL，交付到最终成品目录
                     bpath=str(body.get('path',''))

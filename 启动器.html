@@ -215,6 +215,15 @@ input[type=range] { accent-color: var(--accent); }
 .mv-slot .btn { flex: 1; justify-content: center; padding: 4px; font-size: 11px; }
 
 /* 作品库 */
+.ac-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; font-size: 12.5px; }
+.ac-row { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+.ac-row.ac-cur { border-color: var(--accent); background: var(--accent-soft); }
+.ac-row.ac-empty { opacity: .55; }
+.ac-name { flex: 1; font-family: Consolas, monospace; color: var(--text); }
+.ac-val { font-weight: 600; color: var(--ok); white-space: nowrap; }
+.ac-row.ac-empty .ac-val { color: var(--faint); }
+.ac-del { padding: 2px 8px !important; }
+.ac-sum { color: var(--dim); padding: 2px 2px 0; }
 .recent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
 .thumb { cursor: pointer; background: #0a0b0f; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; transition: border-color .15s, transform .15s; }
 .thumb img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; background: #14161f; }
@@ -330,6 +339,7 @@ details.fold:not([open]) > summary::after { transform: rotate(-90deg); }
     <a class="nav-item" href="#/auto" data-page="auto"><span class="ico">🚀</span>生成 3D / STL<span class="badge"></span></a>
     <a class="nav-item" href="#/modeledit" data-page="modeledit"><span class="ico">🧩</span>模型修改<span class="badge"></span></a>
     <a class="nav-item" href="#/garment" data-page="garment"><span class="ico">👗</span>服装解算<span class="badge"></span></a>
+    <a class="nav-item" href="#/pose" data-page="pose"><span class="ico">🤸</span>姿势捕捉<span class="badge"></span></a>
     <div class="nav-group">资 源</div>
     <a class="nav-item" href="#/library" data-page="library"><span class="ico">🖼️</span>作品库<span class="badge"></span></a>
     <a class="nav-item" href="#/settings" data-page="settings"><span class="ico">⚙️</span>系统与设置<span class="badge"></span></a>
@@ -389,6 +399,7 @@ details.fold:not([open]) > summary::after { transform: rotate(-90deg); }
             <a class="tile" href="#/multiview" data-page="multiview"><span class="go">→</span><div class="t-ico">📐</div><strong>多视图</strong><span class="desc">3D 定格渲染或 AI 重绘 8 个方位，检查侧面与背面细节。</span><div class="meta"><span class="tag">8 方位</span></div></a>
             <a class="tile" href="#/modeledit" data-page="modeledit"><span class="go">→</span><div class="t-ico">🧩</div><strong>模型修改</strong><span class="desc">导入 GLB/OBJ/STL，用文字改外观贴图或几何重建，再转打印。</span><div class="meta"><span class="tag">贴图 / 重建</span></div></a>
             <a class="tile" href="#/garment" data-page="garment"><span class="go">→</span><div class="t-ico">👗</div><strong>服装解算</strong><span class="desc">素体 + 立绘 → 布料解算洛丽塔服装 → 可打印 STL。</span><div class="meta"><span class="tag">15~40 分钟</span></div></a>
+            <a class="tile" href="#/pose" data-page="pose"><span class="go">→</span><div class="t-ico">🤸</div><strong>姿势捕捉</strong><span class="desc">参考图识别姿势（云端），本地套到角色模型；OBJ 可直接回 ZBrush 转置大师。</span><div class="meta"><span class="tag">AnimChar 云端</span><span class="tag">Blender 本地</span></div></a>
             <a class="tile" href="#/desen" data-page="desen"><span class="go">→</span><div class="t-ico">🛡️</div><strong>去敏感化</strong><span class="desc">自动遮挡高风险区域；或把参考图正面纹理投影回模型。</span><div class="meta"><span class="tag">遮挡 / 还原</span></div></a>
             <a class="tile" href="#/library" data-page="library"><span class="go">→</span><div class="t-ico">🖼️</div><strong>作品库</strong><span class="desc">最近的出图与渲染结果，点开即可送去任意下一步。</span><div class="meta"><span class="tag">最近 24 张</span></div></a>
             <a class="tile" href="#/settings" data-page="settings"><span class="go">→</span><div class="t-ico">⚙️</div><strong>系统与设置</strong><span class="desc">显存释放、Meshy API Key、环境自检、文件夹与命令行。</span><div class="meta"><span class="tag">工具</span></div></a>
@@ -834,6 +845,60 @@ details.fold:not([open]) > summary::after { transform: rotate(-90deg); }
     </div>
   </section>
 
+  <!-- ======================= 姿势捕捉 ======================= -->
+  <section class="page" data-page="pose" hidden>
+    <div class="page-head">
+      <div class="page-icon">🤸</div>
+      <div><h2>姿势捕捉</h2><p>参考图上传到 AnimChar 云端识别姿势（Mixamo 骨架，消耗积分），其余在本机 Blender 完成：自动绑定 → 套用姿势 → 输出摆好姿势的 GLB（可送去生成 STL）。模型是 OBJ 时另出一份顶点顺序不变的 OBJ，回 ZBrush 用转置大师 TPose &gt; SubT 套回高模。</p></div>
+      <div class="head-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="poseOpenDir()">📂 姿势输出</button>
+      </div>
+    </div>
+    <div class="cols">
+      <div class="panel">
+        <h3><span class="step">1</span>姿势来源</h3>
+        <div class="picker" onclick="posePickImage()">
+          <div class="pthumb">🖼️</div>
+          <div class="pinfo"><strong>选择参考图（.png / .jpg）</strong><span id="pose-image-label">尚未选择（图中只放一个人效果最好）</span></div>
+        </div>
+        <div class="picker" onclick="posePickGlb()">
+          <div class="pthumb">🦴</div>
+          <div class="pinfo"><strong>或：用已有姿势文件（.glb，不消耗积分）</strong><span id="pose-glb-label">未选择</span></div>
+        </div>
+        <div class="param-row">
+          <div><label>识别方式</label><select id="pose-kind"><option value="general">通用（卡通 / 草图 / 写实）</option><option value="standard">标准（真人 / 写实图）</option></select></div>
+          <div><label class="check" style="margin-top:22px"><input type="checkbox" id="pose-optimize">姿势优化（实验：脚贴地、手指）</label></div>
+        </div>
+        <h3 style="margin-top:18px"><span class="step">2</span>角色模型（可选）</h3>
+        <div class="picker" onclick="posePickMesh()">
+          <div class="pthumb">🧍</div>
+          <div class="pinfo"><strong>选择角色模型（.obj / .fbx / .glb / .stl）</strong><span id="pose-mesh-label">不选则只下载姿势文件</span></div>
+        </div>
+        <div class="picker" onclick="posePickOrder()">
+          <div class="pthumb">🔢</div>
+          <div class="pinfo"><strong>顶点顺序参考 OBJ（可选）</strong><span id="pose-order-label">模型是 Mixamo / AccuRIG 绑好的 FBX 时，选 ZBrush 导出的原始 TPoseMesh OBJ</span></div>
+        </div>
+        <div class="param-row">
+          <div><label>模型朝向修正</label><select id="pose-rot"><option value="0">不旋转（模型面朝前）</option><option value="180">转 180°</option><option value="90">转 90°</option><option value="270">转 270°</option></select></div>
+          <div><label>名称（可选）</label><input id="pose-name" type="text" placeholder="例如 chara01_pose"></div>
+        </div>
+        <label class="check" title="单张图识别会带上拍摄俯仰角，导致整个人前倾或后仰；开启后把躯干扶正。坐、躺、跳跃等姿势请关闭"><input type="checkbox" id="pose-upright" checked>站姿自动扶正（坐 / 躺 / 跳跃姿势请关闭）</label>
+      </div>
+      <div class="panel sticky">
+        <h3><span class="step">3</span>开始</h3>
+        <button class="btn btn-primary btn-lg btn-block" type="button" onclick="runPose()">🤸 捕捉并套用姿势</button>
+        <div class="hint">AnimChar 账号：<strong id="animchar-key-masked">—</strong>（在「系统与设置」管理）<button class="btn btn-ghost btn-sm" type="button" style="margin-left:6px;padding:2px 8px" onclick="loadAnimcharAccounts()">↻</button></div>
+        <div id="animchar-accounts-pose" class="ac-list"></div>
+        <div class="hint">没有骨架的模型会自动绑定 Mixamo 骨架，Q 版等比例差异大的角色关节可能不准，建议先在 Mixamo / AccuRIG 绑好再导入 FBX。</div>
+        <details class="hint"><summary>ZBrush 流程</summary>
+          1. ZBrush：Zplugin → Transpose Master → TPoseMesh，再 Export 为 OBJ。<br>
+          2. 这里选参考图 + 该 OBJ，开始。<br>
+          3. 回 ZBrush：Import 输出目录里的 <code>*_ZBrush.obj</code>，再点 TPose &gt; SubT，姿势就套到所有高模子工具上。
+        </details>
+      </div>
+    </div>
+  </section>
+
   <!-- ======================= 作品库 ======================= -->
   <section class="page" data-page="library" hidden>
     <div class="page-head">
@@ -876,6 +941,18 @@ details.fold:not([open]) > summary::after { transform: rotate(-90deg); }
             <button class="btn btn-ghost btn-sm" type="button" onclick="clearMeshyKey()">清除 Key</button>
           </div>
           <div id="meshy-key-status" class="hint" style="margin:0"></div>
+        </div>
+        <div class="panel">
+          <h3>AnimChar 姿势捕捉账号</h3>
+          <div class="hint" style="margin-top:0">按顺序使用：剩余积分不够一次生成（每张 1 积分）的账号自动跳过，生成时报积分不足也会换下一个。密钥写入 animchar_config.json（不入库），页面只显示头尾几位。<span id="animchar-key-masked-2" hidden></span></div>
+          <div id="animchar-accounts" class="ac-list"></div>
+          <textarea class="input-box" id="animchar-key-input" rows="2" placeholder="粘贴新账号密钥，可一次粘贴多个（每行一个）" style="resize:vertical;-webkit-text-security:disc"></textarea>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" type="button" onclick="saveAnimcharKey()">添加账号</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="loadAnimcharAccounts()">↻ 刷新积分</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="clearAnimcharKey()">清除全部</button>
+          </div>
+          <div id="animchar-key-status" class="hint" style="margin:0"></div>
         </div>
       </div>
       <div class="stack">
@@ -1317,6 +1394,119 @@ async function runGarment(){
   } catch(e) { safeLog('[错误] '+e.message); document.getElementById('job-status').textContent=e.message; }
 }
 setTimeout(gmLoadPoses, 300);
+
+// ---------- 姿势捕捉（AnimChar 云端识别 + 本地 Blender 套用） ----------
+let poseImage = '', poseGlb = '', poseMesh = '', poseOrder = '';
+const baseName = p => p.split(/[\\/]/).pop();
+async function posePick(kind, setter, labelId) {
+  try { const c = await callApi('/api/pick', {kind}); if (!c.path) return;
+    setter(c.path); document.getElementById(labelId).textContent = c.path;
+  } catch(e) { safeLog('[错误] '+e.message); }
+}
+function posePickImage() { posePick('image', p => { poseImage = p; poseGlb = ''; document.getElementById('pose-glb-label').textContent = '未选择'; }, 'pose-image-label'); }
+function posePickGlb()   { posePick('pose', p => { poseGlb = p; }, 'pose-glb-label'); }
+function posePickMesh()  { posePick('character', p => { poseMesh = p; }, 'pose-mesh-label'); }
+function posePickOrder() { posePick('character', p => {
+  if (!/\.obj$/i.test(p)) { safeLog('[错误] 顶点顺序参考须为 .obj'); throw new Error('须为 .obj'); }
+  poseOrder = p; }, 'pose-order-label'); }
+function poseOpenDir() { openDir('pose'); }
+async function runPose() {
+  try {
+    if (!poseImage && !poseGlb) throw new Error('请先选择参考图或已有姿势文件');
+    await callApi('/api/run', {mode:'pose', image:poseImage, pose_glb:poseGlb, mesh:poseMesh, order_ref:poseOrder,
+      standard: document.getElementById('pose-kind').value === 'standard',
+      optimize: document.getElementById('pose-optimize').checked,
+      rotate_z: document.getElementById('pose-rot').value, name: document.getElementById('pose-name').value,
+      upright: document.getElementById('pose-upright').checked});
+    previousOutput=''; clearTerm(); setProg(5);
+    document.getElementById('job-status').textContent = poseGlb ? '正在本地套用姿势，进度见下方日志' : '已提交 AnimChar 云端识别，进度见下方日志';
+    await checkService();
+  } catch(e) { safeLog('[错误] '+e.message); document.getElementById('job-status').textContent=e.message; }
+}
+
+/* ================= AnimChar API Key 设置 ================= */
+async function loadAnimcharKeyInfo() {
+  try {
+    const r = await callApi('/api/animchar_config');
+    const text = r.has_key ? (r.masked + (r.source === 'env' ? '（环境变量）' : '')) : '未配置';
+    for (const id of ['animchar-key-masked', 'animchar-key-masked-2']) document.getElementById(id).textContent = text;
+  } catch (e) { /* 老服务没有该接口 */ }
+}
+/* 每个账号的实时积分：进入「姿势捕捉」或「系统与设置」时查询，停留期间每 30 秒刷新，任务结束后也刷新 */
+let acLoading = false, acLastJob = '';
+function renderAccounts(el, data, compact) {
+  el.replaceChildren();
+  if (!data.accounts.length) { el.textContent = '还没有账号'; return; }
+  const cost = data.cost || 1;
+  let current = data.accounts.findIndex(a => (a.credits || 0) >= cost);
+  data.accounts.forEach((a, i) => {
+    const row = document.createElement('div'); row.className = 'ac-row' + (i === current ? ' ac-cur' : '') + ((a.credits || 0) < cost ? ' ac-empty' : '');
+    const name = document.createElement('span'); name.className = 'ac-name';
+    name.textContent = '#' + a.order + ' ' + a.masked + (a.source === 'env' ? '（环境变量）' : '') + (i === current ? ' ← 下次使用' : '');
+    const val = document.createElement('span'); val.className = 'ac-val';
+    if (a.error) { val.textContent = '查询失败'; val.title = a.error; }
+    else {
+      val.textContent = a.credits + ' 积分';
+      if (!compact && a.expires && a.expires.length) val.title = a.expires.map(x => x.credits + ' 积分 ' + x.at + ' 过期').join('\n');
+    }
+    row.append(name, val);
+    if (!compact && a.index >= 0) {
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'btn btn-ghost btn-sm ac-del'; del.textContent = '删除';
+      del.onclick = () => removeAnimcharKey(a.index, a.masked); row.append(del);
+    }
+    el.append(row);
+  });
+  const sum = document.createElement('div'); sum.className = 'ac-sum';
+  sum.textContent = '合计 ' + data.total + ' 积分（约 ' + Math.floor(data.total / cost) + ' 张）· ' + new Date().toLocaleTimeString() + ' 更新';
+  el.append(sum);
+}
+async function loadAnimcharAccounts() {
+  if (acLoading) return; acLoading = true;
+  const els = [document.getElementById('animchar-accounts'), document.getElementById('animchar-accounts-pose')];
+  try {
+    const r = await callApi('/api/animchar_accounts');
+    renderAccounts(els[0], r, false); renderAccounts(els[1], r, true);
+  } catch (e) { els.forEach(el => { if (el && !el.childElementCount) el.textContent = '积分查询失败：' + e.message; }); }
+  finally { acLoading = false; }
+}
+async function saveAnimcharKey() {
+  const input = document.getElementById('animchar-key-input');
+  const status = document.getElementById('animchar-key-status');
+  const keys = input.value.trim();
+  if (!keys) { status.textContent = '请先粘贴密钥'; return; }
+  status.textContent = '正在添加…';
+  try {
+    const r = await callApi('/api/animchar_config', {action: 'add', api_key: keys});
+    input.value = '';
+    status.textContent = '新增 ' + r.added + ' 个账号' + (r.skipped ? '，' + r.skipped + ' 个重复已忽略' : '') + '，共 ' + r.count + ' 个。';
+    await loadAnimcharKeyInfo(); await loadAnimcharAccounts();
+  } catch (e) { status.textContent = '添加失败：' + e.message; }
+}
+async function removeAnimcharKey(index, masked) {
+  if (!confirm('删除账号 ' + masked + '？')) return;
+  try { await callApi('/api/animchar_config', {action: 'remove', index});
+    await loadAnimcharKeyInfo(); await loadAnimcharAccounts();
+  } catch (e) { document.getElementById('animchar-key-status').textContent = '删除失败：' + e.message; }
+}
+async function clearAnimcharKey() {
+  if (!confirm('清除全部 AnimChar 账号？')) return;
+  try { await callApi('/api/animchar_config', {action: 'clear'});
+    document.getElementById('animchar-key-status').textContent = '已清除。'; await loadAnimcharKeyInfo(); await loadAnimcharAccounts();
+  } catch (e) { document.getElementById('animchar-key-status').textContent = '清除失败：' + e.message; }
+}
+function animcharVisible() { return (currentPage === 'pose' || currentPage === 'settings') && !document.hidden; }
+window.addEventListener('hashchange', () => setTimeout(() => { if (animcharVisible()) loadAnimcharAccounts(); }, 50));
+setInterval(async () => {
+  if (!animcharVisible()) return;
+  loadAnimcharAccounts();
+}, 30000);
+setInterval(async () => {   // 姿势任务刚结束时立刻刷新积分
+  try { const s = await callApi('/api/status');
+    const tag = s.mode === 'pose' && !s.running ? (s.job_id || 'done') : '';
+    if (tag && tag !== acLastJob) { acLastJob = tag; if (animcharVisible()) loadAnimcharAccounts(); }
+  } catch (e) { /* 服务未就绪 */ }
+}, 5000);
+setTimeout(() => { loadAnimcharKeyInfo(); if (animcharVisible()) loadAnimcharAccounts(); }, 400);
 
 /* 生成 STL：参考图优先用本页所选，其次沿用图生图主图 */
 function printParams() {
@@ -1998,17 +2188,18 @@ const PAGES = {
   auto:      {title: '生成 3D / STL', icon: '🚀'},
   modeledit: {title: '模型修改',      icon: '🧩'},
   garment:   {title: '服装解算',      icon: '👗'},
+  pose:      {title: '姿势捕捉',      icon: '🤸'},
   library:   {title: '作品库',        icon: '🖼️'},
   settings:  {title: '系统与设置',    icon: '⚙️'},
 };
-const PAGE_ORDER = ['auto', 'i2i', 'edit', 'multiview', 'modeledit', 'garment', 'desen', 'library', 'settings'];
+const PAGE_ORDER = ['auto', 'i2i', 'edit', 'multiview', 'modeledit', 'garment', 'pose', 'desen', 'library', 'settings'];
 const JOB_INFO = {
   image_print: ['参考图生成 STL', 'auto'], auto: ['全自动生成', 'auto'], model: ['图生 3D', 'auto'],
   print: ['转打印格式', 'auto'], img: ['文字出图', 'i2i'], i2i: ['图生图', 'i2i'],
   edit_image: ['修改图片', 'edit'], complete_image: ['扩图补全', 'edit'],
   multiview: ['多视图生成', 'multiview'], mv3d_build: ['生成 3D 粗模', 'multiview'],
   mv3d_render: ['多视图渲染', 'multiview'], mv3d_repaint: ['多视图上色', 'multiview'],
-  model_edit: ['模型修改', 'modeledit'], garment: ['服装解算', 'garment'],
+  model_edit: ['模型修改', 'modeledit'], garment: ['服装解算', 'garment'], pose: ['姿势捕捉', 'pose'],
   desensitize: ['去敏感化', 'desen'], restore: ['还原 3D', 'desen'], doctor: ['环境自检', 'settings'],
 };
 const CONTENT = document.getElementById('content');

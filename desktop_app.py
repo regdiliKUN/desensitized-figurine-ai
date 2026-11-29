@@ -21,6 +21,7 @@ import webview
 import local_runtime
 
 APP_NAME = 'Figure AI'
+APP_USER_MODEL_ID = 'FigureAI.Desktop'
 MUTEX_NAME = 'Local\\FigureAI.DesktopWindow'
 LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 MIN_CONTROLLER_VERSION = 2
@@ -138,7 +139,21 @@ class Controller:
             reply.read()
 
 
+def set_app_user_model_id():
+    """给进程一个独立的任务栏身份。
+
+    不设置时，Windows 按 EXE 路径匹配任意指向它的快捷方式来取任务栏图标；
+    桌面上若有别的快捷方式（如图标为 ComfyUI 的启动器）也指向 Figure AI.exe，任务栏就会显示那个图标。
+    显式 ID 必须在创建任何窗口之前设置。
+    """
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except (AttributeError, OSError):
+        pass
+
+
 def main():
+    set_app_user_model_id()
     root = app_root()
     mutex = ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX_NAME)
     if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
