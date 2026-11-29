@@ -3090,109 +3090,329 @@ def cmd_auto(a):
     return cmd_all(a)
 
 
-def cmd_doctor(a):
-    print("=" * 58)
-    print(" 二次元手办本地流水线 · 环境自检")
-    print("=" * 58)
+# ======================================================================
+# 环境体检（分级版）。移植自 AI3D checks.mjs + doctor.mjs 的思路：
+#   每项 = 级别(fail/warn/info/ok) + 稳定代码 + 原因 + 处理方法，并有 --json。
+# 旧版 doctor 的两个真实缺陷在这里一并修掉：
+#   ① `ollama list` 子进程会拉起 ollama app.exe 并继承 stdout 管道，subprocess.run(timeout=)
+#      杀不掉孙进程 → 整个自检在装了 Ollama 的机器上永远跑不完。改为 HTTP 探测 /api/tags。
+#   ② 依赖检查只看当前解释器（ComfyUI venv），而 convert_3d.py 生产时跑在 cadquery venv，
+#      于是 manifold3d/vtk 永远显示缺失。改为在"实际使用它的解释器"里检查。
+# ======================================================================
+DOCTOR_LEVELS = ("ok", "info", "warn", "fail")
+DOCTOR_ICON = {"ok": "✓", "info": "ℹ", "warn": "⚠", "✗": None, "fail": "✗"}
+DOCTOR_NEED_NODES = ["Hunyuan3Dv2Conditioning", "VoxelToMesh", "DecimateMesh", "UnwrapMesh",
+                     "MeshSmoothNormals", "MeshToFile3D", "SaveGLB", "RenderMesh", "RemeshMesh",
+                     "BakeTextureFromVoxel"]
+DOCTOR_OLLAMA_MODELS = ("dolphin-mixtral", "qwen3:8b", "qwen2.5vl:7b")
+DOCTOR_MIN_VRAM_MB = 16000
+DOCTOR_MIN_FREE_DISK_GB = 50
+DOCTOR_MIN_RAM_GB = 32
 
-    print("\n[1] ComfyUI")
+
+def _kill_tree(proc):
+    """超时后杀掉整棵进程树。Windows 上 proc.kill() 只杀直接子进程，被它拉起的
+    孙进程（ollama app.exe / llama-server.exe）若继承了管道，communicate() 会一直等。"""
     try:
-        st = api_get("/system_stats")
-        print(f"    ✓ 服务正常  http://{HOST}   版本 {st['system']['comfyui_version']}")
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                           capture_output=True, timeout=10)
+        else:
+            proc.kill()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _probe(cmd, timeout, cwd=None):
+    """安全子进程探测：stdin 关闭、超时杀树、永不抛错。返回 (returncode|None, 输出)。"""
+    try:
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace", cwd=cwd,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    except Exception as exc:  # noqa: BLE001
+        return None, f"{type(exc).__name__}: {exc}"
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return proc.returncode, (out or "").strip()
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        return None, f"(超过 {timeout}s 未返回，已终止)"
+    except Exception as exc:  # noqa: BLE001
+        _kill_tree(proc)
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def _probe_http(url, timeout=3):
+    """本机 HTTP 探测（不走系统代理），失败返回 None。"""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(url, timeout=timeout) as r:
+            return json.load(r)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _finding(level, code, title, detail="", fix=""):
+    assert level in ("ok", "info", "warn", "fail"), level
+    return {"level": level, "code": code, "title": title, "detail": detail, "fix": fix}
+
+
+def _probe_python_modules(python, modules, timeout=60):
+    """在指定解释器里 importlib.util.find_spec 每个模块；返回 {模块: bool}，解释器不可用返回 None。"""
+    if not python or not os.path.isfile(python):
+        return None
+    code = ("import importlib.util, json;"
+            f"print(json.dumps({{m: importlib.util.find_spec(m) is not None for m in {modules!r}}}))")
+    rc, out = _probe([python, "-c", code], timeout)
+    if rc != 0:
+        return None
+    try:
+        return json.loads(out.strip().splitlines()[-1])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ram_gb():
+    """Windows 用 ctypes 读物理内存；其它平台退回 -1（未知）。"""
+    if os.name != "nt":
+        return -1.0, -1.0
+    try:
+        import ctypes
+        class _MS(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        ms = _MS(); ms.dwLength = ctypes.sizeof(_MS)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms))
+        return ms.ullTotalPhys / 1e9, ms.ullAvailPhys / 1e9
+    except Exception:  # noqa: BLE001
+        return -1.0, -1.0
+
+
+def _find_rembg_model(name):
+    """rembg 抠图模型可能在新版 ~/.rembg/models/<stem>/<name>，或旧版 ~/.u2net/<name>，
+    也可能由 U2NET_HOME 指定。返回实际存在的路径，都没有返回 ''。"""
+    home = os.path.expanduser("~")
+    stem = os.path.splitext(name)[0]
+    roots = [os.environ.get("U2NET_HOME", ""), os.path.join(home, ".rembg", "models"), os.path.join(home, ".u2net")]
+    for root in roots:
+        if not root:
+            continue
+        for cand in (os.path.join(root, stem, name), os.path.join(root, name)):
+            if os.path.isfile(cand):
+                return cand
+    return ""
+
+
+def doctor_collect(a):
+    """跑完所有体检项，返回 findings 列表（按 section 顺序）。纯函数式收集，便于测试。"""
+    F = []
+    env = {}
+    try:
+        with open(os.path.join(HERE, "deployment", "environment.json"), encoding="utf-8") as fh:
+            env = json.load(fh)
+    except Exception:  # noqa: BLE001
+        pass
+
+    # ---- [1] ComfyUI 服务与节点 ----
+    st = _probe_http(f"http://{HOST}/system_stats", 3)
+    if st:
+        ver = (st.get("system") or {}).get("comfyui_version", "?")
+        F.append(_finding("ok", "D_COMFY", "ComfyUI 在运行", f"版本 {ver}"))
+        obj = _probe_http(f"http://{HOST}/object_info", 20) or {}
+        missing = [n for n in DOCTOR_NEED_NODES if n not in obj]
+        if missing:
+            F.append(_finding("fail", "D_COMFY_NODES", "ComfyUI 缺少 3D 核心节点", "缺失: " + ", ".join(missing),
+                              "ComfyUI 0.43+ 原生内置这些节点；请 git checkout deployment/environment.json 里钉住的 commit"))
+        else:
+            F.append(_finding("ok", "D_COMFY_NODES", "3D 核心节点齐全", f"{len(DOCTOR_NEED_NODES)}/{len(DOCTOR_NEED_NODES)}"))
+    else:
+        F.append(_finding("warn", "D_COMFY", "ComfyUI 未运行", f"连不上 {HOST}",
+                          "双击「一键启动.bat」或运行 python fig.py serve；控制中心发任务时也会自动拉起"))
+    comfy_py = os.path.join(HERE, "ComfyUI", "venv", "Scripts", "python.exe")
+    rc, out = _probe([comfy_py, "-c", "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"], 90)
+    if rc == 0 and out:
+        tv, cu, ok = (out.split() + ["?", "?", "?"])[:3]
+        (F.append(_finding("ok", "D_TORCH", "PyTorch + CUDA 可用", f"torch {tv} / CUDA {cu}")) if ok == "True"
+         else F.append(_finding("fail", "D_TORCH", "PyTorch 装了但 CUDA 不可用", f"torch {tv} / CUDA {cu}",
+                                "检查 NVIDIA 驱动；重装匹配的 torch（见 deployment/comfy-constraints.txt）")))
+    else:
+        F.append(_finding("warn", "D_TORCH", "无法在 ComfyUI venv 里导入 torch", out[-200:] or comfy_py,
+                          "确认 ComfyUI/venv 存在且完整；按 deployment/comfy-constraints.txt 重装"))
+
+    # ---- [2] 模型权重（文件名 + 字节数；--sha256 时再做哈希）----
+    models_root = os.path.join(HERE, "ComfyUI", "models")
+    if a and getattr(a, "sha256", None):
+        import hashlib
+    for item in env.get("comfy_models", []):
+        rel = item.get("path", ""); want = int(item.get("bytes", 0))
+        path = os.path.join(models_root, rel)
+        if not os.path.isfile(path):
+            F.append(_finding("fail", "D_WEIGHTS", f"权重缺失: {rel}", f"应为 {want/1e9:.2f} GB",
+                              "python fig.py setup --install（续传下载 + SHA-256 校验）"))
+            continue
+        size = os.path.getsize(path)
+        if size != want:
+            F.append(_finding("fail", "D_WEIGHTS", f"权重大小不符: {rel}", f"{size:,} 字节，应为 {want:,}",
+                              "多半是下载中断；python fig.py setup --install 会续传或重下"))
+            continue
+        if a and getattr(a, "sha256", None):
+            h = hashlib.sha256()
+            with open(path, "rb") as fh:
+                for blk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(blk)
+            if h.hexdigest() != item.get("sha256"):
+                F.append(_finding("fail", "D_WEIGHTS", f"权重 SHA-256 不符: {rel}", "", "删除后用 fig.py setup --install 重下"))
+                continue
+        F.append(_finding("ok", "D_WEIGHTS", f"权重就位: {rel}", f"{size/1e9:.2f} GB" + ("，SHA-256 已核" if a and getattr(a, 'sha256', None) else "")))
+    rembg_name = (env.get("rembg") or {}).get("name", "isnet-anime.onnx")
+    rembg_path = _find_rembg_model(rembg_name)
+    if rembg_path:
+        F.append(_finding("ok", "D_WEIGHTS", f"抠图模型就位: {rembg_name}", rembg_path))
+    else:
+        F.append(_finding("warn", "D_WEIGHTS", f"抠图模型缺失: {rembg_name}",
+                          "rembg 新版在 ~/.rembg/models/<名>/，旧版在 ~/.u2net/；两者都没找到",
+                          "首次运行 fig.py model 时 rembg 会自动下载（约 170 MB）"))
+
+    # ---- [3] Python 依赖：在"实际使用它的解释器"里查 ----
+    rc, out = _probe([sys.executable, "-c", "import importlib.util, json; print(json.dumps({m: importlib.util.find_spec(m) is not None for m in ['trimesh','numpy','scipy','networkx','PIL','skimage']}]))"], 60)
+    cur = json.loads(out.splitlines()[-1]) if rc == 0 and out else {}
+    bad = [m for m, ok in cur.items() if not ok]
+    if not bad:
+        F.append(_finding("ok", "D_PY_CUR", "当前解释器依赖齐全", sys.executable))
+    else:
+        F.append(_finding("fail", "D_PY_CUR", "当前解释器缺依赖", ", ".join(bad),
+                          f"{sys.executable} -m pip install " + " ".join(bad)))
+    prod = _find_py_with_trimesh()
+    pm = _probe_python_modules(prod, ["trimesh", "numpy", "scipy", "manifold3d", "vtkmodules", "lxml", "skimage"], 90)
+    if pm is None:
+        F.append(_finding("fail", "D_PY_PROD", "找不到带 trimesh 的打印解释器", prod or "", "按 deployment/print-constraints.txt 建 ~/.venvs/cadquery；或设 FIG_TRIMESH_PY"))
+    else:
+        missing = [m for m, ok in pm.items() if not ok]
+        if not missing:
+            F.append(_finding("ok", "D_PY_PROD", "打印解释器依赖齐全", prod))
+        else:
+            F.append(_finding("fail", "D_PY_PROD", "打印解释器缺依赖", ", ".join(missing),
+                              f"{prod} -m pip install -c deployment/print-constraints.txt " + " ".join(missing)
+                              + "（缺 manifold3d → 不能加底座；缺 vtkmodules → 不能抽壳）"))
+
+    # ---- [4] 脚本 ----
+    for sname in ["fig.py", "convert_3d.py", "control_server.py", "job_runner.py", "paths_config.py",
+                  "repair_mesh_blender.py", "mesh_fidelity.py", "verify_deliverable.py", "启动器.html"]:
+        if not os.path.exists(os.path.join(HERE, sname)):
+            F.append(_finding("fail", "D_SCRIPTS", f"脚本缺失: {sname}", "", "git status 看是否被误删"))
+    if not any(f["code"] == "D_SCRIPTS" for f in F):
+        F.append(_finding("ok", "D_SCRIPTS", "9 个核心脚本齐全"))
+
+    # ---- [5] Ollama（HTTP 探测，不再 spawn `ollama list`）----
+    tags = _probe_http("http://127.0.0.1:11434/api/tags", 3)
+    if tags is None:
+        F.append(_finding("warn", "D_OLLAMA", "Ollama 未运行", "", "启动 Ollama（ollama serve）；纯词典翻译仍可出图，但提示词质量会降"))
+    else:
+        names = {m.get("name", "").split(":")[0] + (":" + m["name"].split(":")[1] if ":" in m.get("name", "") else "")
+                 for m in (tags.get("models") or [])}
+        have = [m for m in DOCTOR_OLLAMA_MODELS if m in names]
+        lack = [m for m in DOCTOR_OLLAMA_MODELS if m not in names]
+        F.append(_finding("ok", "D_OLLAMA", f"Ollama 在运行，{len(names)} 个模型", "已装: " + (", ".join(have) or "无本项目模型")))
+        for m in lack:
+            F.append(_finding("warn", "D_OLLAMA_MODEL", f"缺少模型 {m}", "", f"ollama pull {m}"))
+
+    # ---- [6] GPU / 内存 / 磁盘 ----
+    rc, out = _probe(["nvidia-smi", "--query-gpu=name,memory.total,memory.used", "--format=csv,noheader,nounits"], 15)
+    if rc == 0 and out:
         try:
-            obj = api_get("/object_info")
-            need = ["Hunyuan3Dv2Conditioning", "VoxelToMesh", "DecimateMesh",
-                    "UnwrapMesh", "MeshSmoothNormals", "MeshToFile3D", "SaveGLB",
-                    "RenderMesh", "RemeshMesh", "BakeTextureFromVoxel"]
-            have = [n for n in need if n in obj]
-            miss = [n for n in need if n not in obj]
-            print(f"    ✓ 3D 节点 {len(have)}/{len(need)} 存在" +
-                  (f"   缺失: {miss}" if miss else ""))
-        except Exception as e:
-            print(f"    ! 节点列表获取失败: {e}")
-    except Exception as e:
-        print(f"    ✗ 连不上 {HOST}: {e}")
-        print("      启动：python fig.py serve")
-
-    print("\n[2] 模型权重")
-    roots = [
-        os.path.join(HERE, "ComfyUI", "models", "checkpoints"),
-        os.path.join(HERE, "ComfyUI", "models", "diffusion_models"),
-        os.path.join(HERE, "ComfyUI", "models", "unet"),
-    ]
-    found = []
-    for r in roots:
-        if os.path.isdir(r):
-            for fn in os.listdir(r):
-                if fn.endswith(".safetensors"):
-                    found.append((fn, r))
-    for fn, r in found:
-        sz = os.path.getsize(os.path.join(r, fn)) / 1e9
-        print(f"    ✓ {fn}  ({sz:.2f} GB)  [{os.path.basename(r)}]")
-    if not found:
-        print("    ! 未找到 safetensors")
-
-    print("\n[3] Python 依赖")
-    for mod in ["trimesh", "numpy", "scipy", "networkx", "PIL", "skimage", "lxml"]:
-        try:
-            __import__(mod)
-            print(f"    ✓ {mod}")
-        except ImportError:
-            print(f"    ✗ {mod}  -> pip install {mod}")
-    print("    （图生3D / 格式转换全部走标准库 urllib，无需 requests）")
-
-    print("\n[4] 脚本")
-    # 旧列表里的 pipeline_figure.py / make_print_ready.py / test_3d_enhanced.py /
-    # test_hunyuan3d.py / workflow_pony_api.json 早已删除，却一直让这里打 5 个假 ✗。
-    for s in ["fig.py", "convert_3d.py", "control_server.py", "job_runner.py", "paths_config.py",
-              "repair_mesh_blender.py", "mesh_fidelity.py", "verify_deliverable.py", "启动器.html"]:
-        p = os.path.join(HERE, s)
-        print(f"    {'✓' if os.path.exists(p) else '✗'} {s}")
-
-    print("\n[5] Ollama（文本大脑）")
+            name, total, used = [x.strip() for x in out.splitlines()[0].split(",")]
+            total_mb, used_mb = int(total), int(used)
+            free_mb = total_mb - used_mb
+            if total_mb < DOCTOR_MIN_VRAM_MB:
+                F.append(_finding("warn", "D_GPU", f"显存 {total_mb/1024:.0f} GB 偏小", name, "推荐 ≥16GB；24GB 实测流畅"))
+            elif free_mb < 6000:
+                F.append(_finding("warn", "D_GPU", f"显存仅剩 {free_mb} MB", f"{name}，已用 {used_mb}/{total_mb} MB",
+                                  "关闭微信/QQ/Steam 等占显存软件，或在控制中心点「释放显存」"))
+            else:
+                F.append(_finding("ok", "D_GPU", f"{name}", f"{total_mb/1024:.0f} GB，空闲 {free_mb} MB"))
+        except Exception:  # noqa: BLE001
+            F.append(_finding("info", "D_GPU", "nvidia-smi 输出无法解析", out[-160:]))
+    else:
+        F.append(_finding("fail", "D_GPU", "nvidia-smi 不可用", out[-160:], "本项目需要 NVIDIA GPU；检查驱动"))
+    total_ram, avail_ram = _ram_gb()
+    if total_ram > 0:
+        if avail_ram < 8:
+            F.append(_finding("warn", "D_RAM", f"可用内存仅 {avail_ram:.0f} GB", f"总 {total_ram:.0f} GB", "关掉占内存的程序；Hunyuan3D/Qwen-Edit 需要余量"))
+        elif total_ram < DOCTOR_MIN_RAM_GB:
+            F.append(_finding("warn", "D_RAM", f"物理内存 {total_ram:.0f} GB 偏小", "", "推荐 ≥32GB（本机 64GB）"))
+        else:
+            F.append(_finding("ok", "D_RAM", f"内存 {total_ram:.0f} GB", f"可用 {avail_ram:.0f} GB"))
     try:
-        out = subprocess.run(["ollama", "list"], capture_output=True, text=True, timeout=20)
-        print("    " + "\n    ".join(out.stdout.strip().splitlines()))
-    except Exception as e:
-        print(f"    ! ollama 不可用: {e}")
+        import shutil
+        free_gb = shutil.disk_usage(HERE).free / 1e9
+        if free_gb < DOCTOR_MIN_FREE_DISK_GB:
+            F.append(_finding("warn", "D_DISK", f"项目盘仅剩 {free_gb:.0f} GB", HERE, "打印成品与 ComfyUI 输出会持续增长；建议 ≥50GB 余量"))
+        else:
+            F.append(_finding("ok", "D_DISK", f"项目盘剩余 {free_gb:.0f} GB", HERE))
+    except Exception:  # noqa: BLE001
+        pass
 
-    print("\n[6] GPU")
-    try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,memory.total,memory.used",
-             "--format=csv,noheader"], capture_output=True, text=True, timeout=20)
-        print(f"    {out.stdout.strip()}")
-    except Exception as e:
-        print(f"    ! nvidia-smi 不可用: {e}")
+    # ---- [7] 外部工具：Git / Blender / 切片软件 ----
+    rc, out = _probe(["git", "--version"], 10)
+    F.append(_finding("ok", "D_GIT", out) if rc == 0 else _finding("warn", "D_GIT", "git 不可用", "", "安装 Git；tools/restore_environment.py 与 ComfyUI 安装需要它"))
+    blender = _find_blender()
+    F.append(_finding("ok", "D_BLENDER", "Blender", blender) if blender
+             else _finding("warn", "D_BLENDER", "找不到 Blender", "", "安装 Blender 4.2+（本机 5.2）；多视图渲染、姿势套用、拓扑修复降级都需要它"))
+    for label, exe in (("CHITUBOX", r"C:/Program Files/CHITUBOX/CHITUBOX.exe"),
+                       ("Bambu Studio", r"C:/Program Files/Bambu Studio/bambu-studio.exe")):
+        F.append(_finding("info", "D_SLICER", f"{label}: {'已安装' if os.path.isfile(exe) else '未安装'}", exe))
 
-    print("\n[7] 服装解算（garment）")
+    # ---- [8] 服装解算（可选功能，缺失只算 info）----
     gpy = os.path.join(GARMENT_DIR, ".venv", "Scripts", "python.exe")
     if not os.path.isfile(gpy):
-        print(f"    ✗ 未找到 {gpy}（服装解算不可用）")
+        F.append(_finding("info", "D_GARMENT", "服装解算未安装", gpy, "可选功能；按 garment/README.md 安装 GarmentCode + Warp"))
     else:
-        try:
-            gc_root = os.path.join(GARMENT_DIR, "third_party", "GarmentCode").replace("\\", "/")
-            out = subprocess.run([gpy, "-c", "import sys; sys.path.insert(0, %r); "
-                                  "import warp as wp; wp.config.quiet=True; wp.init(); "
-                                  "print(wp.__version__, wp.get_cuda_device_count()); "
-                                  "import pygarment, numpy; print('numpy', numpy.__version__)" % gc_root],
-                                 capture_output=True, text=True, timeout=120)
-            lines = [ln for ln in out.stdout.strip().splitlines() if ln.strip()]
-            ok = out.returncode == 0 and lines and not lines[0].endswith(" 0")
-            print(f"    {'✓' if ok else '✗'} Warp/GarmentCode: {' | '.join(lines) or out.stderr.strip()[-200:]}")
-        except Exception as e:
-            print(f"    ✗ 服装环境检查失败: {e}")
-        for label, path in [("Blender", r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"),
-                            ("mayapy（姿势过渡）", r"D:\media work\Maya2026\Maya2026\bin\mayapy.exe")]:
-            print(f"    {'✓' if os.path.isfile(path) else '!'} {label}: {path}")
+        gc_root = os.path.join(GARMENT_DIR, "third_party", "GarmentCode").replace("\\", "/")
+        rc, out = _probe([gpy, "-c", "import sys; sys.path.insert(0, %r); import warp as wp; wp.config.quiet=True; wp.init(); "
+                        "print(wp.__version__, wp.get_cuda_device_count()); import pygarment, numpy; print('numpy', numpy.__version__)" % gc_root], 120)
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        ok = rc == 0 and lines and not lines[0].endswith(" 0")
+        F.append(_finding("ok", "D_GARMENT", "Warp/GarmentCode 可用", " | ".join(lines)) if ok
+                 else _finding("warn", "D_GARMENT", "Warp/GarmentCode 检查失败", (out or "")[-200:] or f"rc={rc}", "见 garment/README.md「环境要点」"))
+    return F
 
-    print("\n" + "=" * 58)
-    print(" 常用命令:")
-    print("   python fig.py all \"1girl, silver hair, red eyes\" --model pony")
-    print("   python fig.py garment 素体.mb --art 正面.png 侧面_left.png 背面_back.png --pose stand_hands_front")
-    print("   python fig.py doctor")
-    print("=" * 58)
-    return 0
+
+def cmd_doctor(a):
+    verbose = not (a and getattr(a, "json", False))
+    findings = doctor_collect(a)
+    if a and getattr(a, "json", False):
+        print(json.dumps({"findings": findings, "summary": doctor_summary(findings)}, ensure_ascii=False, indent=2))
+        return 1 if (getattr(a, "strict", False) and any(f["level"] == "fail" for f in findings)) else 0
+    if verbose:
+        print("=" * 64)
+        print(" Figure AI · 环境体检（✓ 通过  ℹ 信息  ⚠ 警告  ✗ 失败）")
+        print("=" * 64)
+        for f in findings:
+            icon = DOCTOR_ICON[f["level"]]
+            tag = {"ok": "OK  ", "info": "INFO", "warn": "WARN", "fail": "FAIL"}[f["level"]]
+            line = f"  {icon} [{tag}] {f['code']:<16} {f['title']}"
+            if f["detail"]:
+                line += f"  — {f['detail']}"
+            print(line)
+            if f["fix"] and f["level"] != "ok":
+                print(f"        处理: {f['fix']}")
+        s = doctor_summary(findings)
+        print("-" * 64)
+        print(f"  通过 {s['ok']} · 信息 {s['info']} · 警告 {s['warn']} · 失败 {s['fail']}")
+        if s["fail"]:
+            print("  先处理带 ✗ 的项；--json 可机读，--sha256 可校验权重哈希。")
+    return 1 if (getattr(a, "strict", False) and any(f["level"] == "fail" for f in findings)) else 0
+
+
+def doctor_summary(findings):
+    c = {"ok": 0, "info": 0, "warn": 0, "fail": 0}
+    for f in findings:
+        c[f["level"]] += 1
+    return c
 
 
 GARMENT_DIR = os.path.join(HERE, "garment")
@@ -3831,7 +4051,10 @@ def main():
     add_print_opts(p)
     p.set_defaults(func=cmd_all)
 
-    p = sub.add_parser("doctor", help="环境自检")
+    p = sub.add_parser("doctor", help="环境体检（分级：fail/warn/info/ok）")
+    p.add_argument("--json", action="store_true", help="机读 JSON 输出")
+    p.add_argument("--strict", action="store_true", help="有任何 fail 时返回非零（供脚本/setup 前置）")
+    p.add_argument("--sha256", action="store_true", help="对已就位权重再核 SHA-256（慢，约 60GB 全读）")
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("prompt", help="中文描述 -> 英文 tags 提示词（本地大脑）")
