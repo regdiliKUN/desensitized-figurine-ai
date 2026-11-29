@@ -216,6 +216,39 @@ def recent_outputs(directory):
              'version': f'{ns}-{size}'} for ns, name, path, size in latest]
 
 
+class FigError(ValueError):
+    """带稳定错误码与可执行提示的业务错误（移植自 AI3D errors.mjs 的 E_* 契约）。
+
+    继承 ValueError：所有既有 ``except ValueError`` 分支不用改，旧前端只读 ``error`` 字段也照常工作；
+    新前端按 ``code`` 显示 ``hint``。错误码一旦发布就不再改含义——前端和文档都靠它。
+    """
+    def __init__(self, message, code='E_BAD_REQUEST', hint=''):
+        super().__init__(message)
+        self.code, self.hint = code, hint
+
+
+# 稳定错误码 → 默认提示（调用方可用更具体的 hint 覆盖）。
+ERROR_CODES = {
+    'E_JOB_BUSY':          '等当前任务结束，或到控制中心顶部查看正在运行的任务',
+    'E_REQUEST_TOO_LARGE': '请求体超过 8MB；缩小图片或减少参考图数量',
+    'E_FILE_MISSING':      '重新选择文件；含中文/空格的路径请用「选择」按钮而不是手输',
+    'E_API_KEY_MISSING':   '在对应卡片的「填写 / 更换 API Key」里粘贴；也可用环境变量',
+    'E_VLM_BAD_RESPONSE':  '7B 视觉模型偶尔返回不完整的 JSON；重试一次通常即可，仍失败请手动填写描述',
+    'E_VLM_EMPTY':         '换一张主体更清晰的图，或直接手写描述',
+    'E_OLLAMA_DOWN':       '启动 Ollama（ollama serve），确认 ollama list 里有所需模型',
+    'E_OLLAMA_ERROR':      'Ollama 在运行但调用失败；看日志里的 HTTP 状态码，必要时 ollama pull 对应模型',
+    'E_PROMPT_EMPTY':      '写一句中文描述或英文 tags',
+    'E_INVALID_PARAM':     '按页面下拉框/说明选择合法取值',
+    'E_BAD_REQUEST':       '请求参数有误，请检查后重试',
+}
+
+
+def _error_payload(exc):
+    code = getattr(exc, 'code', '') or 'E_BAD_REQUEST'
+    return {'error': str(exc), 'code': code,
+            'hint': getattr(exc, 'hint', '') or ERROR_CODES.get(code, '')}
+
+
 def _parse_caption_json(text):
     """把视觉模型的自由文本解析成 CAPTION_FIELDS 结构（移植自 AI3D multimodal.parseCaption）。
 
@@ -271,12 +304,12 @@ def _parse_caption_json(text):
 
 def clean_caption(data):
     if not isinstance(data, dict):
-        raise ValueError('识图结果格式不正确，请重试或手动输入')
+        raise FigError('识图结果格式不正确，请重试或手动输入', 'E_VLM_BAD_RESPONSE')
     seen, result = set(), []
     for field in CAPTION_FIELDS:
         items = data.get(field, [])
         if not isinstance(items, list):
-            raise ValueError('识图结果格式不正确，请重试或手动输入')
+            raise FigError('识图结果格式不正确，请重试或手动输入', 'E_VLM_BAD_RESPONSE')
         for item in items:
             if not isinstance(item, str):
                 continue
@@ -289,7 +322,7 @@ def clean_caption(data):
                 result.append(tag)
     prompt = ', '.join(result)
     if not prompt:
-        raise ValueError('视觉模型没有返回可用的可见细节，请重试或手动输入')
+        raise FigError('视觉模型没有返回可用的可见细节，请重试或手动输入', 'E_VLM_EMPTY')
     return prompt
 
 def _garment_poses():
@@ -364,7 +397,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.send_header('Content-Disposition', 'attachment; filename="' + path.name.encode('ascii', 'replace').decode('ascii') + '"')
                 self.end_headers(); self.wfile.write(data); return
             except (ValueError, OSError) as exc:
-                self.send_json({'error': str(exc)}, 400); return
+                self.send_json(_error_payload(exc), 400); return
         if route == '/':
             data = (ROOT / '启动器.html').read_text(encoding='utf-8').replace(
                 '<!-- COMPLETION_INLINE -->', (ROOT / 'completion-panel.html').read_text(encoding='utf-8')).encode('utf-8')
@@ -420,7 +453,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.allowed() or self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}' or self.headers.get('Content-Type') != 'application/json': self.send_error(403); return
         try:
             size = int(self.headers.get('Content-Length', 0))
-            if size > 8 * 1024 * 1024: raise ValueError('请求过大')
+            if size > 8 * 1024 * 1024: raise FigError('请求过大', 'E_REQUEST_TOO_LARGE')
             body = json.loads(self.rfile.read(size))
             route = urllib.parse.urlsplit(self.path).path[len(PREFIX):]
             if route == '/api/page_closed':
@@ -495,7 +528,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if action == 'save':
                     key = str(body.get('api_key', '')).strip()
                     if not key:
-                        raise ValueError('请填写 API key')
+                        raise FigError('请填写 API key', 'E_API_KEY_MISSING')
                     if len(key) < 20 or len(key) > 200 or not all(33 <= ord(c) <= 126 for c in key):
                         raise ValueError('API key 格式不对（应为 Meshy 控制台生成的密钥）')
                     cfg['api_key'] = key
@@ -528,7 +561,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raw = str(body.get('api_key', '') or body.get('keys', ''))
                     keys = [k for k in re.split(r'[\s,;，；]+', raw) if k]
                     if not keys:
-                        raise ValueError('请填写 API key')
+                        raise FigError('请填写 API key', 'E_API_KEY_MISSING')
                     bad = [k for k in keys if not animchar_client.valid_key(k)]
                     if bad:
                         raise ValueError(f'有 {len(bad)} 个 key 格式不对（应为 AnimChar 账号设置里的密钥）')
@@ -583,7 +616,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_json({'path': chosen[0] if chosen else '', 'paths': chosen}); return
             if route == '/api/caption':
                 path = str(body.get('path', ''))
-                if not os.path.isfile(path): raise ValueError('请选择存在的图片')
+                if not os.path.isfile(path): raise FigError('请选择存在的图片', 'E_FILE_MISSING')
                 from PIL import Image, ImageOps
                 try:
                     with Image.open(path) as original:
@@ -621,17 +654,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     with LOCAL_HTTP.open(req, timeout=300) as response:
                         result = json.load(response)
                 except urllib.error.HTTPError as exc:
-                    raise ValueError(f'本地视觉模型出错（HTTP {exc.code}）；请确认 qwen2.5vl:7b 可用') from exc
+                    raise FigError(f'本地视觉模型出错（HTTP {exc.code}）；请确认 qwen2.5vl:7b 可用', 'E_OLLAMA_ERROR') from exc
                 except (urllib.error.URLError, TimeoutError) as exc:
-                    raise ValueError('无法连接本地视觉模型或识别超时，请检查 Ollama 是否运行') from exc
+                    raise FigError('无法连接本地视觉模型或识别超时，请检查 Ollama 是否运行', 'E_OLLAMA_DOWN') from exc
                 details = _parse_caption_json(result.get('response', ''))
                 if details is None:
-                    raise ValueError('识图返回了不完整的描述，请重试或手动输入')
+                    raise FigError('识图返回了不完整的描述，请重试或手动输入', 'E_VLM_BAD_RESPONSE')
                 prompt = clean_caption(details)
                 self.send_json({'prompt': prompt}); return
             if route == '/api/edit_preview':
                 path = str(body.get('path', ''))
-                if not os.path.isfile(path): raise ValueError('请选择存在的图片')
+                if not os.path.isfile(path): raise FigError('请选择存在的图片', 'E_FILE_MISSING')
                 from PIL import Image, ImageOps
                 thumbnail = body.get('thumbnail') is True
                 buf = io.BytesIO()
@@ -658,7 +691,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 try:
                     with LOCAL_HTTP.open(req,timeout=300) as response: result=json.load(response)
                 except (urllib.error.URLError, TimeoutError) as exc:
-                    raise ValueError('本地提示词优化不可用，请检查 Ollama 和 qwen3:8b') from exc
+                    raise FigError('本地提示词优化不可用，请检查 Ollama 和 qwen3:8b', 'E_OLLAMA_DOWN') from exc
                 optimized=re.sub(r'<think>.*?</think>', '', str(result.get('response','')), flags=re.DOTALL).strip()
                 if not optimized: raise ValueError('优化结果为空，请重试或直接使用原要求')
                 self.send_json({'instruction':optimized}); return
@@ -725,10 +758,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if mode == 'complete_image':
                     import completion
                     with lock:
-                        if _job_running(): raise ValueError('已有任务正在运行')
+                        if _job_running(): raise FigError('已有任务正在运行', 'E_JOB_BUSY')
                     data = body.get('project')
                     if not isinstance(data, dict) or not str(data.get('instruction', '')).strip():
-                        raise ValueError('请填写补全要求')
+                        raise FigError('请填写补全要求', 'E_PROMPT_EMPTY')
                     project_path, project, original, layers = completion.prepare(data)
                     args = [str(PY), '-u', str(ROOT/'completion.py'), str(project_path)]
                 # mv3d_build / mv3d_render 都归到 mv3d 子命令，用 --stage 区分
@@ -736,7 +769,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     args[3] = 'mv3d'
                 if mode in ('auto','img','i2i'):
                     prompt=str(body.get('prompt','')).strip()
-                    if not prompt: raise ValueError('请输入描述或提示词')
+                    if not prompt: raise FigError('请输入描述或提示词', 'E_PROMPT_EMPTY')
                 if mode in ('i2i','model','print','desensitize','restore','image_print','edit_image','multiview','mv3d_build','mv3d_repaint','model_edit'):
                     path=str(body.get('path',''))
                     if not os.path.isfile(path): raise ValueError('请选择存在的输入文件')
@@ -788,7 +821,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     views = [str(v) for v in views]
                     bad = [v for v in views if v not in allowed_views]
                     if bad:
-                        raise ValueError('无效的方位: ' + ','.join(bad) + '（可用: ' + ','.join(allowed_views) + '）')
+                        raise FigError('无效的方位: ' + ','.join(bad) + '（可用: ' + ','.join(allowed_views) + '）')
                     args += ['--views'] + views
                     mv_prompt = str(body.get('prompt', '')).strip()
                     if len(mv_prompt) > 2000:
@@ -811,7 +844,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             raise ValueError('请至少选择一个方位')
                         views = [str(v) for v in views]
                         bad = [v for v in views if v not in allowed_views]
-                        if bad: raise ValueError('无效的方位: ' + ','.join(bad))
+                        if bad: raise FigError('无效的方位: ' + ','.join(bad))
                         args += ['--stage', 'build', '--views'] + views
                         build_engine = str(body.get('build_engine', 'hunyuan') or 'hunyuan')
                         if build_engine not in ('hunyuan', 'meshy'): raise ValueError('无效的 3D 来源')
@@ -828,7 +861,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if not isinstance(views, list) or not views: raise ValueError('请至少选择一个方位')
                         views = [str(v) for v in views]
                         bad = [v for v in views if v not in allowed_views]
-                        if bad: raise ValueError('无效的方位: ' + ','.join(bad))
+                        if bad: raise FigError('无效的方位: ' + ','.join(bad))
                         args.append(glb)  # 子命令要求 image 位置参数；render 阶段不用它，用 glb 占位
                         args += ['--stage', 'render', '--glb', glb, '--views'] + views
                         try: size = int(body.get('size', 1024) or 1024)
@@ -848,7 +881,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             else:
                                 raise ValueError('灰模参数格式错误')
                             view = view.strip()
-                            if view not in allowed_views: raise ValueError('无效的方位: ' + view)
+                            if view not in allowed_views: raise FigError('无效的方位: ' + view)
                             if not os.path.isfile(clay_path): raise ValueError('灰模文件不存在: ' + clay_path)
                             specs.append(view + ':' + clay_path)
                         args += ['--stage', 'repaint', '--clay'] + specs
@@ -950,7 +983,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     # R30：可选导出质量门禁，默认全部关闭（与 fig.py 默认值一致）
                     args += print_quality_flags(body)
                 with lock:
-                    if _job_running(): raise ValueError('已有任务正在运行')
+                    if _job_running(): raise FigError('已有任务正在运行', 'E_JOB_BUSY')
                     # Keep the worker and its log alive if the HTTP controller restarts.
                     job_id = secrets.token_hex(8)
                     env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
@@ -967,7 +1000,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         time.sleep(0.05)
                 self.send_json({'ok': True, 'job_id': job_id}); return
             raise ValueError('未知操作')
-        except Exception as e: self.send_json({'error':str(e)},400)
+        except Exception as e: self.send_json(_error_payload(e),400)
 
 def main():
     page = '/#/edit' if '--completion' in sys.argv else '/'

@@ -994,6 +994,19 @@ def print_diagnostic(m):
     return len(issues) == 0
 
 
+def emit_progress(pct, stage):
+    """向父进程（job_runner）打一行结构化进度：``[FIG_PROGRESS] {"pct": N, "stage": "..."}``。
+
+    与 ``[FIG_ARTIFACT]`` 同一套行协议；job_runner 解析后写进 /api/status 的 state.progress，
+    前端状态栏显示"运行中 35% · Blender 修复"。百分比按执行顺序单调递增
+    （移植自 AI3D 的 PROGRESS 约定），独立命令行运行时这行也只是普通日志，无害。
+    """
+    try:
+        print(f"[FIG_PROGRESS] {json.dumps({'pct': int(pct), 'stage': str(stage)}, ensure_ascii=False)}", flush=True)
+    except Exception:  # noqa: BLE001 - 进度是装饰，绝不能影响导出
+        pass
+
+
 def _sha256_file(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -1276,6 +1289,7 @@ def _convert(a, base, outdir, destination, started):
               "与输入同名的格式会被自动跳过以防覆盖")
 
     print(f"[*] 载入: {a.input}")
+    emit_progress(8, "载入模型")
     m = load_mesh(a.input)
     print(f"    顶点 {len(m.vertices):,}  面 {len(m.faces):,}")
 
@@ -1354,6 +1368,7 @@ def _convert(a, base, outdir, destination, started):
               f"watertight={m.is_watertight}, pitch={pitch:.5f}")
     elif not a.no_repair:
         m, rep = repair_mesh(m, a.aggressive)
+        emit_progress(30, "修复网格")
         print("[*] 修复:")
         for k, v in rep.items():
             print(f"      {k}: {v}")
@@ -1397,6 +1412,7 @@ def _convert(a, base, outdir, destination, started):
         print(f"    -> {orient_desc}")
 
     # 6) 按成品高度缩放（商业手办最实用的参数）
+    emit_progress(58, "尺寸与朝向")
     if a.height > 0:
         v0 = np.asarray(m.vertices)
         ext0 = v0.max(axis=0) - v0.min(axis=0)
@@ -1512,6 +1528,7 @@ def _convert(a, base, outdir, destination, started):
     # Construct the base and drained shell after repair/smoothing; later mesh repair
     # could otherwise close a drilled passage or change the measured thickness.
     # 7) ★ 加底座（手办需要平底面才能站稳/支撑）
+    emit_progress(70, "手板增强（底座/抽壳）")
     if a.base > 0:
         print(f"[*] 加底座 (厚度比例 {a.base:.0%}) ...")
         m, base_desc = add_base_plate(m, thickness_ratio=a.base)
@@ -1568,6 +1585,7 @@ def _convert(a, base, outdir, destination, started):
     if a.unit != "mm":
         print(f"[!] --unit {a.unit} 仅作兼容保留；几何已按 mm 归一，导出不做二次缩放")
 
+    emit_progress(88, "导出与文件级复验")
     ok, fail, outputs = [], [], []
     file_verification = None
     # R57：格式白名单与「安全写盘」分离。所有格式统一走 staging → 原子替换，
@@ -1632,6 +1650,7 @@ def _convert(a, base, outdir, destination, started):
             for warning in (fv.get("warnings")
                             or fv["metrics"].get("warnings") or []):
                 print(f"[!] {warning}")
+        emit_progress(96, "同步复验报告")
         if use_fidelity and fidelity_report is not None:
             fidelity_report["file_verification"] = fv
             fidelity_report["verdict"] = apply_file_verification(
@@ -1657,6 +1676,8 @@ def _convert(a, base, outdir, destination, started):
 
     write_manifest(outdir, base, a, started, outputs, fidelity_report, ref_image,
                    file_verification, published_dir=destination)
+    if not fail:
+        emit_progress(100, "完成")
     return 1 if fail else 0
 
 

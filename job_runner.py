@@ -33,6 +33,31 @@ def artifact(line, state):
     return True
 
 
+PROGRESS_PREFIX = "[FIG_PROGRESS] "
+STAGE_MAX_CHARS = 80
+
+
+def progress(line, state):
+    """解析子进程的结构化进度行 ``[FIG_PROGRESS] {"pct": 35, "stage": "Blender 修复"}``。
+
+    与 ``[FIG_ARTIFACT]`` 同一套行协议，前端在 /api/status 的 state.progress 里读到它。
+    百分比只允许单调不减：倒退或重复的百分比会让进度条回跳，比缺一次更难排查。
+    非法值静默丢弃——进度是装饰，绝不能让它影响任务本身。
+    """
+    if not line.startswith(PROGRESS_PREFIX):
+        return False
+    try:
+        entry = json.loads(line[len(PROGRESS_PREFIX):])
+        pct, stage = int(entry["pct"]), str(entry["stage"]).strip()
+    except (ValueError, KeyError, TypeError):
+        return False
+    if not 0 <= pct <= 100 or not stage or len(stage) > STAGE_MAX_CHARS:
+        return False
+    current = state.get("progress") or {}
+    state["progress"] = {"pct": max(pct, int(current.get("pct", 0))), "stage": stage}
+    return True
+
+
 def snapshot(cache, with_output=True):
     def current():
         return json.loads((cache / "job.json").read_text(encoding="utf-8"))
@@ -84,7 +109,7 @@ def run(cache, job_id, mode, command):
                                       encoding="utf-8", errors="replace", **inherit_lease(guard)) as proc:
                     for line in proc.stdout:
                         log.write(line)
-                        if artifact(line, state):
+                        if artifact(line, state) or progress(line, state):
                             write_state(cache / "job.json", state)
                     code = proc.wait()
             except Exception as exc:

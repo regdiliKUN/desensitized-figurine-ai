@@ -1063,7 +1063,9 @@ async function callApi(path, data) {
   if (!hasBackend) throw new Error('请双击桌面「Figure AI」图标（Figure AI.exe）打开');
   const r = await fetch(API + path, data === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
   const result = await r.json();
-  if (!r.ok) throw new Error(result.error || `请求失败 ${r.status}`);
+  if (!r.ok) throw new Error(result.hint
+      ? `${result.error}\n💡 ${result.hint}`
+      : (result.error || `请求失败 ${r.status}`));
   if (path === '/api/run' && result.job_id) {
     currentJob = result.job_id;
     appliedPoll = ++pollSequence;
@@ -1181,7 +1183,12 @@ async function checkService() {
     if (state.mode && !state.running && state.exit_code !== null) {
       document.getElementById('job-status').textContent = state.exit_code === 0 ? (state.mode === 'image_print' ? '文件已保存到“打印成品”；请检查3D预览，人物形状可能不完整' : '任务完成（请检查输出文件）') : `任务失败（退出码 ${state.exit_code}），请查看日志`;
       setProg(state.exit_code === 0 ? 100 : 0);
-    } else if(state.running) { document.getElementById('job-status').textContent='运行中 · 可以切换到其它页面，任务不会中断'; }
+    } else if(state.running) {
+      document.getElementById('job-status').textContent = state.progress
+        ? `运行中 ${state.progress.pct}% · ${state.progress.stage} · 可以切换到其它页面，任务不会中断`
+        : '运行中 · 可以切换到其它页面，任务不会中断';
+      if (state.progress) setProg(state.progress.pct);   // [FIG_PROGRESS] 驱动真实进度条；无进度时保持原样
+    }
     if (state.job_id) onJobState(state);
     return ready;
   } catch(e) {

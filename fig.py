@@ -308,6 +308,15 @@ _DOMAIN_RULES = (
 )
 
 
+def emit_progress(pct, stage):
+    """向 job_runner 打一行结构化进度（与 convert_3d.emit_progress 同一协议）。
+    单独命令行运行时只是一行普通日志。"""
+    try:
+        print("[FIG_PROGRESS] " + json.dumps({"pct": int(pct), "stage": str(stage)}, ensure_ascii=False), flush=True)
+    except Exception:  # noqa: BLE001 - 进度是装饰，不能影响主流程
+        pass
+
+
 def prompt_domain_warnings(text):
     """返回 [(code, tag, message)]；text 可为中文描述或英文 tags。空/无命中返回 []。"""
     out = []
@@ -3003,6 +3012,7 @@ def cmd_all(a):
             "simple background" not in pos.lower():
         pos += (", full body, standing, front view, white background, simple background, "
                 "isolated character, character only, correct proportions")
+    emit_progress(10, "出图")
     print(f"[*] 阶段1/3 出图 ({a.model}) ...")
     before = set(os.listdir(OUT))
     rc = cmd_img(a)
@@ -3020,6 +3030,7 @@ def cmd_all(a):
             return 1
         new_files.sort(key=lambda f: os.path.getmtime(os.path.join(OUT, f)), reverse=True)
         img = os.path.join(OUT, new_files[0])
+    emit_progress(40, "图生 3D")
     print(f"[*] 阶段2/3 图生3D <- {os.path.basename(img)}")
     a.image = img
     rc = cmd_model(a)
@@ -3030,6 +3041,7 @@ def cmd_all(a):
     if not glb or not os.path.isfile(glb):
         print("[!] 本次图生3D没有生成 GLB，停止打印转换")
         return 1
+    emit_progress(75, "转打印格式")
     print(f"[*] 阶段3/3 转打印格式 <- {os.path.basename(glb)}")
     a.model = glb
     return cmd_print(a)
@@ -3063,6 +3075,7 @@ def cmd_image_print(a):
 
 def cmd_auto(a):
     """中文描述 -> 大脑生成 tags -> 出图 -> 图生3D -> 打印格式，全自动一条龙"""
+    emit_progress(4, "本地大脑写提示词")
     print(f"[*] 阶段0/4 本地大脑 {a.brain} 理解中文描述 ...")
     t0 = time.time()
     try:
