@@ -1,5 +1,16 @@
 # 本地二次元手办生成流水线 · 使用说明
 
+> ⚠️ **本文已归档（2026-11-29），当前文档以仓库根目录 `README.md` 为准。** 本文件保留了大量仍有参考价值的实测数据（第六节性能、第七节输入图要求、七之四修图、七之六 Meshy），但以下内容**已过时**，读的时候请自行换算：
+>
+> | 本文说法 | 现状 |
+> |---|---|
+> | 目录在 `I:\AI\`，双击 `I:\AI\启动_手办流水线.bat` | 项目已迁至 `E:\Figure AI\`，入口是 `一键启动.bat` 或 `Figure AI.exe` |
+> | 目录树里的 `pipeline_figure.py` / `make_print_ready.py` / `test_3d_enhanced.py` / `test_hunyuan3d.py` / `workflow_pony_api.json` | 全部已删除，功能并入 `fig.py` |
+> | `--solidify` 默认开；Meshy 模型自动加 `--solidify --pitch 0.002` | 现在默认**不**体素化；水密由 `convert_3d.py` 的 Blender 拓扑修复完成，带尺寸/IoU 回退保护 |
+> | `--scale 140` | 已被 `--model-height 150`（按成品毫米高度）取代 |
+> | 七之二 "不要默认开 RemeshMesh" 与 8.3 "新管线改走 RemeshMesh" | 前者是 2026-11 实测修正后的结论，后者是历史方案；以七之二为准 |
+> | Hunyuan3D 装到 custom_nodes | ComfyUI 0.43 原生支持，不需要装任何节点 |
+
 本机配置：i9-13900K / 64GB 内存 / RTX 4090 24GB / I盘大空间
 全部组件跑在本地，**没有任何云端审核**，输出内容不受平台限制。
 

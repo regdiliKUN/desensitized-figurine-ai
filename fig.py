@@ -3093,8 +3093,10 @@ def cmd_doctor(a):
     print("    （图生3D / 格式转换全部走标准库 urllib，无需 requests）")
 
     print("\n[4] 脚本")
-    for s in ["fig.py", "pipeline_figure.py", "convert_3d.py", "make_print_ready.py",
-              "test_3d_enhanced.py", "test_hunyuan3d.py", "workflow_pony_api.json"]:
+    # 旧列表里的 pipeline_figure.py / make_print_ready.py / test_3d_enhanced.py /
+    # test_hunyuan3d.py / workflow_pony_api.json 早已删除，却一直让这里打 5 个假 ✗。
+    for s in ["fig.py", "convert_3d.py", "control_server.py", "job_runner.py", "paths_config.py",
+              "repair_mesh_blender.py", "mesh_fidelity.py", "verify_deliverable.py", "启动器.html"]:
         p = os.path.join(HERE, s)
         print(f"    {'✓' if os.path.exists(p) else '✗'} {s}")
 

@@ -18,12 +18,25 @@ import convert_3d as convert
 import print_publication as publication
 
 
+def _missing(*modules):
+    """底座（manifold3d）与抽壳（vtkmodules）只在生产解释器 ~/.venvs/cadquery 里装着；
+    ComfyUI venv 没有这两项。缺依赖时应当 skip 并说明原因，而不是让 3 个几何测试
+    用 ModuleNotFoundError 假红——那会把"环境不对"误读成"功能坏了"。"""
+    import importlib.util
+    return [m for m in modules if importlib.util.find_spec(m) is None]
+
+
+NEEDS_MANIFOLD = unittest.skipIf(_missing("manifold3d"), "需要 manifold3d（用 ~/.venvs/cadquery 的 python 跑）")
+NEEDS_VTK = unittest.skipIf(_missing("vtkmodules"), "需要 vtkmodules（用 ~/.venvs/cadquery 的 python 跑）")
+
+
 def convert_command(source, dest, *options):
     return [sys.executable, str(ROOT / "convert_3d.py"), str(source), "--to", "stl",
             "--out-dir", str(dest), "--no-diagnose", "--no-blender-repair", *options]
 
 
 class PrintGeometryTests(unittest.TestCase):
+    @NEEDS_MANIFOLD
     def test_offset_model_keeps_placement_and_connected_base(self):
         model = trimesh.creation.box([10, 20, 100]).apply_translation([100, 80, 50])
         base, _ = convert.add_base_plate(model)
@@ -42,6 +55,7 @@ class PrintGeometryTests(unittest.TestCase):
             upright, _ = convert.orient_upright(model)
             self.assertAlmostEqual(upright.vertices[top, 2], 10)
 
+    @NEEDS_VTK
     def test_exported_shell_has_distance_based_walls_and_an_open_drain(self):
         model = trimesh.creation.box([10, 20, 100]).apply_translation([100, 80, 50])
         hollow, _ = convert.hollow_mesh(model, .03)
@@ -59,6 +73,7 @@ class PrintGeometryTests(unittest.TestCase):
         self.assertEqual(len(up), 2)
         self.assertGreater(up[:, 2].min(), 90)
 
+    @NEEDS_MANIFOLD
     def test_repairable_open_model_can_still_get_a_base(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "figure.ply"

@@ -54,4 +54,4 @@ Qwen 对小范围补全自动裁剪目标周围的上下文，生成后还原到
 同时只运行一个控制中心任务。显存不足或工作流失败时查看页面日志；失败工程保留，可调整后重试。不要在任务运行中关闭 ComfyUI。
 
 实现文件：completion.py、completion-panel.html、completion.js；新增面板内嵌于启动器.html，接口在control_server.py。旧的 /completion 地址会跳转到原控制中心对应区域。
-后端检查：使用 ComfyUI venv 运行 `python -m unittest discover -s "E:\Figure AI\tests" -p test_completion.py -v`。
+后端检查：使用 ComfyUI venv 运行 `python -m unittest discover -s "E:\Figure AI\tests" -p test_completion.py -v`。跑**全部**测试时建议用生产解释器 `~/.venvs/cadquery/Scripts/python.exe`（带 manifold3d / vtkmodules，底座与抽壳的几何测试需要它们）；用 ComfyUI venv 跑全量也可以，这 3 个几何测试会显示 `skipped` 而不是报错。

@@ -44,7 +44,7 @@ E:\Figure AI\
 ├── build_exe.bat           ← 构建 Figure AI.exe
 ├── control_server.py       ← 本机控制服务（执行任务、文件选择、实时日志）
 ├── 启动器.html             ← 控制中心界面（总览页 + 各功能页，在桌面窗口中显示）
-├── 项目简报.html           ← 完整功能与设计记录
+├── docs/                    ← 环境复现、补全指南、STL 精度报告等；legacy/ 存放已归档的旧文档
 ├── fig.py                  ← ★★ 统一入口（出图/图生3D/转换/脱敏/还原/自检）
 ├── convert_3d.py           ← GLB → OBJ/STL/3MF/PLY + 水密化 + 手板增强
 ├── FigureAI.ico            ← 程序图标
@@ -169,9 +169,11 @@ ollama pull dolphin-mixtral
 ollama pull qwen3:27b
 ```
 
-### 7.4 安装 Hunyuan3D
+### 7.4 Hunyuan3D 2.1（无需安装）
 
-参照 [Hunyuan3D](https://github.com/Tencent/Hunyuan3D-2) 官方仓库安装到 `E:\Figure AI\ComfyUI\custom_nodes\` 下。
+ComfyUI 0.43 起**原生内置** Hunyuan3D 2.1 节点（`Hunyuan3Dv2Conditioning` / `VoxelToMesh` / `RemeshMesh` 等），**不要**再往 `custom_nodes/` 装 Hunyuan3D-2 仓库。只需把权重放到 `ComfyUI/models/checkpoints/hunyuan_3d_v2.1.safetensors`（7.37 GB，SHA-256 见 `deployment/environment.json`）。`python fig.py doctor` 会检查这些节点是否存在。
+
+所有权重的完整清单（路径 / 字节数 / SHA-256）见 [deployment/environment.json](deployment/environment.json)；`python fig.py setup --check` 可一键核对缺失与损坏。
 
 ---
 
