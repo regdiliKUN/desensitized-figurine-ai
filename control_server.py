@@ -1,3 +1,4 @@
+import concurrent.futures
 import atexit, base64, http.server, io, json, os, re, secrets, subprocess, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser
 import heapq
 import stat
@@ -16,6 +17,9 @@ TOKEN = secrets.token_urlsafe(32)
 PREFIX = '/' + TOKEN
 CACHE = ROOT / '.fig_cache'
 lock = threading.RLock()
+# 全局锁只用来登记/检查状态，不在持锁时做耗时等待（否则 /api/status 轮询会一起卡住）。
+# 释放显存、启动任务这类较慢的独占操作，持锁登记到 _exclusive 后在锁外执行。
+_exclusive = None
 pages = {}
 owned_comfy = None
 COMFY_IDLE_SECONDS = 180
@@ -81,12 +85,32 @@ def _job_running():
     return bool(job_runner.snapshot(CACHE, with_output=False).get('running'))
 
 
-def release_vram(mode='soft', reason='manual'):
+def _claim_exclusive(name, busy_message):
+    """持锁登记一个独占操作；调用方必须在 finally 里 _end_exclusive()。"""
+    global _exclusive
     with lock:
-        if _job_running():
-            raise ValueError('有任务正在运行，等任务结束后再释放显存')
-        listener = local_runtime.owned_comfy_listener(owned_comfy)
+        if _exclusive is not None:
+            raise ValueError(busy_message)
+        _exclusive = name
+
+
+def _end_exclusive():
+    global _exclusive
+    with lock:
+        _exclusive = None
+
+
+def release_vram(mode='soft', reason='manual'):
+    _claim_exclusive('release', '正在释放显存或启动任务，请稍候再试')
+    try:
+        with lock:
+            if _job_running():
+                raise ValueError('有任务正在运行，等任务结束后再释放显存')
+            listener = local_runtime.owned_comfy_listener(owned_comfy)
+        # 终止进程、等待显存回落都可能要十几秒，在锁外进行
         return vram_release.release(mode, listener=listener)
+    finally:
+        _end_exclusive()
 
 
 keep_comfy_on_exit = False
@@ -121,9 +145,13 @@ def check_idle():
         if not max(pages.values(), key=lambda page: page[0])[2] or owned_comfy is None:
             pages.clear()
             return
-        if _job_running() or vram_release.comfyui_busy():
+        if _job_running():
             return
-        release_vram('full', 'UI closed')
+    # 查询队列和释放都会阻塞，放到锁外；release_vram 内部会再次确认没有任务
+    if vram_release.comfyui_busy():
+        return
+    release_vram('full', 'UI closed')
+    with lock:
         pages.clear()
 
 
@@ -139,10 +167,43 @@ def comfyui_idle_watchdog():
 def start_comfyui():
     global owned_comfy
     with lock:
-        proc = local_runtime.ensure_comfy(ROOT, PY, vram_release.comfyui_running)
-        if proc is not None:
+        if _exclusive == 'release':
+            raise ValueError('正在释放显存，请稍候再启动 ComfyUI')
+    # ensure_comfy 最多等 120 秒，且已用 comfy.lock 文件锁跨进程串行化，不需要持全局锁
+    proc = local_runtime.ensure_comfy(ROOT, PY, vram_release.comfyui_running)
+    if proc is not None:
+        with lock:
             owned_comfy = proc
-        return proc is not None
+    return proc is not None
+
+
+# Tkinter 只能在创建它的线程里用；HTTP 请求跑在各自的工作线程上，
+# 所以所有文件对话框统一交给这一个线程，同时来的选择请求依次排队。
+_FILE_DIALOG = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix='file-dialog')
+_PICK_TYPES = {
+    'image': [('图片', '*.png *.jpg *.jpeg *.webp'), ('所有文件', '*.*')],
+    'body': [('素体（Maya/OBJ）', '*.mb *.ma *.obj'), ('所有文件', '*.*')],
+    'character': [('角色模型', '*.obj *.fbx *.glb *.gltf *.stl'), ('所有文件', '*.*')],
+    'pose': [('姿势文件', '*.glb'), ('所有文件', '*.*')],
+}
+_PICK_DEFAULT_TYPES = [('3D 模型', '*.glb *.gltf *.obj *.stl *.ply *.3mf'), ('所有文件', '*.*')]
+
+
+def _pick_files(kind, multiple):
+    import tkinter as tk
+    from tkinter import filedialog
+    types = _PICK_TYPES.get(kind, _PICK_DEFAULT_TYPES) if isinstance(kind, str) else _PICK_DEFAULT_TYPES
+    initialdir = str(ROOT / 'ComfyUI' / 'output')
+    root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True)
+    try:
+        if multiple:
+            return list(filedialog.askopenfilenames(parent=root, title='选择图片（可多选）',
+                                                    filetypes=types, initialdir=initialdir))
+        path = filedialog.askopenfilename(parent=root, title='选择图片' if kind == 'image' else '选择3D模型',
+                                          filetypes=types, initialdir=initialdir)
+        return [path] if path else []
+    finally:
+        root.destroy()
 
 
 CAPTION_FIELDS = ("subject", "pose", "hair_and_face", "clothing", "accessories", "style_and_composition")
@@ -601,18 +662,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 info['path'] = path
                 self.send_json({'ok': True, 'info': info}); return
             if route == '/api/pick':
-                import tkinter as tk
-                from tkinter import filedialog
-                root=tk.Tk(); root.withdraw(); root.attributes('-topmost',True)
-                try:
-                    kind=body.get('kind'); types=[('图片','*.png *.jpg *.jpeg *.webp'),('所有文件','*.*')] if kind == 'image' else ([('素体（Maya/OBJ）','*.mb *.ma *.obj'),('所有文件','*.*')] if kind == 'body' else ([('角色模型','*.obj *.fbx *.glb *.gltf *.stl'),('所有文件','*.*')] if kind == 'character' else ([('姿势文件','*.glb'),('所有文件','*.*')] if kind == 'pose' else [('3D 模型','*.glb *.gltf *.obj *.stl *.ply *.3mf'),('所有文件','*.*')])))
-                    if body.get('multiple'):
-                        paths=filedialog.askopenfilenames(parent=root,title='选择图片（可多选）',filetypes=types,initialdir=str(ROOT/'ComfyUI'/'output'))
-                        chosen=list(paths)
-                    else:
-                        path=filedialog.askopenfilename(parent=root,title='选择图片' if kind=='image' else '选择3D模型',filetypes=types,initialdir=str(ROOT/'ComfyUI'/'output'))
-                        chosen=[path] if path else []
-                finally: root.destroy()
+                chosen = _FILE_DIALOG.submit(_pick_files, body.get('kind'), bool(body.get('multiple'))).result()
                 self.send_json({'path': chosen[0] if chosen else '', 'paths': chosen}); return
             if route == '/api/caption':
                 path = str(body.get('path', ''))
@@ -983,7 +1033,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     # R30：可选导出质量门禁，默认全部关闭（与 fig.py 默认值一致）
                     args += print_quality_flags(body)
                 with lock:
-                    if _job_running(): raise FigError('已有任务正在运行', 'E_JOB_BUSY')
+                    if _job_running() or _exclusive == 'launch':
+                        raise FigError('已有任务正在运行', 'E_JOB_BUSY')
+                    if _exclusive == 'release':
+                        raise FigError('正在释放显存，请稍候再启动任务', 'E_JOB_BUSY')
+                    _claim_exclusive('launch', '已有任务正在运行')
+                try:
                     # Keep the worker and its log alive if the HTTP controller restarts.
                     job_id = secrets.token_hex(8)
                     env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
@@ -991,6 +1046,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         [str(PY), '-u', str(ROOT/'job_runner.py'), str(CACHE), job_id, mode, *args],
                         env=env, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                    # 等待工作进程回执（最多 15 秒）不持锁；_exclusive 已挡住并发启动和释放显存
                     deadline = time.monotonic() + 15
                     while job_runner.snapshot(CACHE, with_output=False).get('job_id') != job_id:
                         if worker.poll() is not None:
@@ -998,6 +1054,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if time.monotonic() >= deadline:
                             raise ValueError(f'启动回执超时，请先查看任务状态再重试（{job_id}）')
                         time.sleep(0.05)
+                finally:
+                    _end_exclusive()
                 self.send_json({'ok': True, 'job_id': job_id}); return
             raise ValueError('未知操作')
         except Exception as e: self.send_json(_error_payload(e),400)

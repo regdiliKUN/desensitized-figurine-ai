@@ -109,8 +109,16 @@ class _NumpyNdimage:
         """按标签统计 mask 为真的像素数（ndimage.sum 在本模块的唯一用法）。"""
         arr = np.asarray(mask, dtype=bool)
         lab = np.asarray(labels)
-        return np.asarray([float(np.count_nonzero(arr & (lab == i)))
-                           for i in index], dtype=np.float64)
+        index = np.asarray(list(index), dtype=np.int64)
+        if index.size == 0:
+            return np.zeros(0, dtype=np.float64)
+        # 一次 bincount 代替每个标签扫一遍全图（n 个连通块时从 O(n·像素) 降到 O(像素)）
+        counts = np.bincount(lab[arr].ravel().astype(np.int64),
+                             minlength=int(max(index.max(), lab.max(initial=0))) + 1)
+        out = np.zeros(index.size, dtype=np.float64)
+        valid = index >= 0
+        out[valid] = counts[index[valid]]
+        return out
 
     @staticmethod
     def _shift_op(arr, structure, mode):

@@ -37,6 +37,13 @@ class AnimCharError(RuntimeError):
     pass
 
 
+class AnimCharRejected(AnimCharError):
+    """云端在任务开始处理前就明确拒绝（get_task_key / add_task 返回 message）。
+
+    只有这种错误才可能换账号重试：任务没被受理，不会扣分。
+    """
+
+
 def load_config():
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -195,6 +202,9 @@ def _multipart(fields, file_field, file_path):
 
 
 def _out_of_credits(exc):
+    # 只认任务受理前的明确拒绝；上传之后的失败一律不换账号，避免同一张图重复扣积分
+    if not isinstance(exc, AnimCharRejected):
+        return False
     text = str(exc).lower()
     return any(w in text for w in ("积分", "credit", "insufficient", "balance"))
 
@@ -237,9 +247,15 @@ def _capture_one(image_path, out_glb, general, optimize, key, timeout, log):
     api_name = "pose-capture-general" if general else "pose-capture"
 
     log(f"[*] AnimChar：初始化任务（{api_name}）")
-    init = _post_json(API_BASE + "/get_task_key", {"api_name": api_name, "api_key": key})
+    try:
+        init = _post_json(API_BASE + "/get_task_key", {"api_name": api_name, "api_key": key})
+    except AnimCharError as exc:
+        if type(exc) is AnimCharError and str(exc).startswith("AnimChar："):
+            raise AnimCharRejected(str(exc)) from None
+        raise
     worker, task_key = str(init.get("worker_addr") or "").rstrip("/"), init.get("task_key")
-    if not worker.startswith(("https://", "http://")) or not task_key:
+    # 参考图和 API key 都会发到这个地址，只接受 https
+    if not worker.startswith("https://") or not task_key:
         raise AnimCharError("AnimChar 没有返回任务地址：" + json.dumps(init, ensure_ascii=False)[:200])
 
     log("[*] AnimChar：上传参考图")
@@ -253,7 +269,7 @@ def _capture_one(image_path, out_glb, general, optimize, key, timeout, log):
     except ValueError:
         reply = {}
     if isinstance(reply, dict) and reply.get("message"):
-        raise AnimCharError("AnimChar：" + str(reply["message"]))
+        raise AnimCharRejected("AnimChar：" + str(reply["message"]))
 
     log("[*] AnimChar：等待云端处理")
     deadline = time.monotonic() + timeout

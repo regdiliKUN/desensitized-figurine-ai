@@ -1699,8 +1699,11 @@ def _component_ratio(a, b):
     n = len(pa)
     if n == 0:
         return 0.0
-    # 只比较前 4 个字节做粗略判断开销小；真正对比逐像素
-    same = sum(1 for i in range(0, n) if pa[i] == pb[i])
+    if _HAS_NUMPY:
+        # 1024² 掩膜约 100 万字节，逐字节 Python 循环要上百毫秒，numpy 只需约 1 毫秒
+        same = int(_np.count_nonzero(_np.frombuffer(pa, _np.uint8) == _np.frombuffer(pb, _np.uint8)))
+    else:
+        same = sum(1 for x, y in zip(pa, pb) if x == y)
     return 1.0 - same / float(n)
 
 
@@ -1997,8 +2000,9 @@ def isolate_background(src, dst, alpha_thresh=32, margin=0.08, long_side=1024,
             kept = _keep_largest_components(mask, keep_components,
                                            drop_flat_ratio=drop_flat_ratio)
             if kept is not None:
-                if _component_ratio(mask, kept) < 0.999:
-                    print(f"    · 连通域清理：剔除 {_component_ratio(mask, kept):.1%} 的背景碎片")
+                removed = _component_ratio(mask, kept)
+                if removed < 0.999:
+                    print(f"    · 连通域清理：剔除 {removed:.1%} 的背景碎片")
                 mask = kept
 
         # 3.5) ★ 高饱和色块剔除：isnet-anime 会把背景红圆盘等误判为前景
@@ -2274,15 +2278,17 @@ def _gate_3d_input(a, prepared):
     """对**实际送进 3D 重建的图**做量化检查；不合格直接终止，不浪费算力/积分。"""
     try:
         import mesh_fidelity
-    except Exception as exc:  # noqa: BLE001
-        print(f"[!] 3D 输入门禁不可用（{exc}），跳过检查", flush=True)
-        return True
-    try:
         ok, metrics, reasons, warnings = mesh_fidelity.validate_3d_input(
             prepared, max_asymmetry=float(getattr(a, "input_asym_limit", 0.12)))
     except Exception as exc:  # noqa: BLE001
-        print(f"[!] 3D 输入门禁异常（{exc}），跳过检查", flush=True)
-        return True
+        # 门禁自身出错时不能放行：否则坏图照样消耗显卡算力或 Meshy 积分
+        print(f"[!] 3D 输入门禁无法运行（{type(exc).__name__}: {exc}）", flush=True)
+        if getattr(a, "allow_bad_3d_input", False):
+            print("    ! --allow-bad-3d-input 已指定，跳过检查继续", flush=True)
+            return True
+        print("[✗] 已中止。请修复 mesh_fidelity 依赖（fig.py doctor），"
+              "或在明确接受风险时加 --allow-bad-3d-input。", flush=True)
+        raise SystemExit(2)
     print("[*] 3D 输入门禁: " + ", ".join(
         f"{k}={v}" for k, v in metrics.items()
         if k in ("mask_method", "foreground_ratio", "edge_contact_ratio",
@@ -2352,7 +2358,10 @@ def cmd_model_meshy(a):
                 ok, info = _desensitize_image(prepared, clean, strength=settings["strength"])
             except Exception as exc:  # noqa: BLE001
                 ok, info = False, str(exc)
-            if ok and os.path.isfile(clean):
+            if ok and info == DESENSITIZE_NOOP:
+                # 图像没被改动：上传的就是原图，也不需要事后还原贴图
+                print(f"    ! {info}；将上传原图，请确认不含会被审核拒绝的内容", flush=True)
+            elif ok and os.path.isfile(clean):
                 prepared = clean
                 used_desensitize = True
                 print(f"    ✓ {info}", flush=True)
@@ -3278,7 +3287,7 @@ def doctor_collect(a):
                           "首次运行 fig.py model 时 rembg 会自动下载（约 170 MB）"))
 
     # ---- [3] Python 依赖：在"实际使用它的解释器"里查 ----
-    rc, out = _probe([sys.executable, "-c", "import importlib.util, json; print(json.dumps({m: importlib.util.find_spec(m) is not None for m in ['trimesh','numpy','scipy','networkx','PIL','skimage']}]))"], 60)
+    rc, out = _probe([sys.executable, "-c", "import importlib.util, json; print(json.dumps({m: importlib.util.find_spec(m) is not None for m in ['trimesh','numpy','scipy','networkx','PIL','skimage']}))"], 60)
     cur = json.loads(out.splitlines()[-1]) if rc == 0 and out else {}
     bad = [m for m, ok in cur.items() if not ok]
     if not bad:
@@ -3609,6 +3618,9 @@ def _clothe_region(img_arr, mask, color=(0.3, 0.3, 0.8)):
     return out
 
 
+DESENSITIZE_NOOP = "未检测到区域，图像未改变；请自行检查"
+
+
 def _desensitize_image(src, dst, strength='auto', clothed=True, pixelate=True):
     """去敏感化主函数。
 
@@ -3643,7 +3655,7 @@ def _desensitize_image(src, dst, strength='auto', clothed=True, pixelate=True):
             print("    肤色极少，可能已穿全身装或非人物图")
             # 直接保存原图
             img.save(dst)
-            return True, "未检测到区域，图像未改变；请自行检查"
+            return True, DESENSITIZE_NOOP
 
         # 2) 区域分级
         regions = _detect_sensitive_regions(arr, skin)
@@ -3664,7 +3676,7 @@ def _desensitize_image(src, dst, strength='auto', clothed=True, pixelate=True):
         if mask_to_cover.sum() < 10:
             print("    未检出需要遮挡的区域")
             img.save(dst)
-            return True, "未检测到区域，图像未改变；请自行检查"
+            return True, DESENSITIZE_NOOP
 
         cover_ratio = float(mask_to_cover.mean())
         print(f"    遮挡面积: {cover_ratio:.1%}")

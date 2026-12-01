@@ -153,6 +153,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import math
 import os
@@ -613,6 +614,36 @@ def png_container_valid(path):
     return True, None, width, height
 
 
+_PIL_MODE_FOR_COLOR = {0: "L", 2: "RGB", 4: "LA", 6: "RGBA"}
+
+
+def _luma_via_pillow(data, width, height, color):
+    """快速路径：PNG 无损，Pillow 解出的像素与下面的纯 Python 解码逐字节相同。
+
+    纯 Python 逐像素反滤波 + 求亮度在 400 万像素图上要几秒；有 numpy/Pillow 时
+    走这里。任何异常或模式不符都返回 None，交回纯 Python 路径给出结构化结论。
+    """
+    try:
+        import numpy as np
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            if img.size != (width, height) or img.mode != _PIL_MODE_FOR_COLOR[color]:
+                return None
+            arr = np.asarray(img, dtype=np.uint8)
+    except Exception:  # noqa: BLE001 - 交给纯 Python 解码器给出结构化原因
+        return None
+    if arr.ndim == 3 and arr.shape[2] >= 3:
+        luma = (arr[:, :, :3].astype(np.uint16).sum(axis=2) // 3).astype(np.uint8)
+    elif arr.ndim == 3:
+        luma = arr[:, :, 0]
+    else:
+        luma = arr
+    return bytearray(np.ascontiguousarray(luma).tobytes())
+
+
 def _decode_png_luma(path):
     """R44：零第三方依赖把 8-bit 非隔行 PNG 解成 (w, h, bytearray 亮度)。
 
@@ -676,6 +707,9 @@ def _decode_png_luma(path):
         return None, None, None, f"IDAT 解压失败或资源超限: {exc}"
     if len(raw) < expected:
         return None, None, None, "IDAT 像素数据不足"
+    fast = _luma_via_pillow(data, width, height, color)
+    if fast is not None:
+        return width, height, fast, None
     luma = bytearray(width * height)
     prev = bytearray(stride)
     src = 0
@@ -718,6 +752,49 @@ def _decode_png_luma(path):
 
 def _foreground_info(width, height, luma):
     """从已解码亮度图提取前景统计；供基础绑定与深度轮廓绑定共用。"""
+    try:
+        import numpy as np
+    except ImportError:
+        return _foreground_info_py(width, height, luma)
+    pixels = np.frombuffer(luma, dtype=np.uint8, count=width * height).reshape(height, width)
+    edge = sorted(int(v) for v in np.concatenate(
+        (pixels[0], pixels[-1], pixels[:, 0], pixels[:, -1])))
+    background = edge[len(edge) // 2]
+    edge_spread = int(edge[-1] - edge[0])
+    threshold = min(255, background + RENDER_FG_DELTA)
+    fg = pixels > threshold
+    count = int(np.count_nonzero(fg))
+    fraction = count / float(width * height)
+    info = {"background_luma": background, "threshold": threshold,
+            "foreground_fraction": round(fraction, 5),
+            "edge_spread": edge_spread}
+    if count == 0 or fraction < RENDER_MIN_FG_FRACTION:
+        return False, "前景像素为空或占比过低，疑似纯背景图", info
+    rows = np.flatnonzero(fg.any(axis=1))
+    cols = np.flatnonzero(fg.any(axis=0))
+    min_y, max_y = int(rows[0]), int(rows[-1])
+    min_x, max_x = int(cols[0]), int(cols[-1])
+    ratio = (max_x - min_x + 1) / float(max_y - min_y + 1)
+    info["bbox_xyxy"] = [min_x, min_y, max_x, max_y]
+    info["aspect_ratio"] = round(ratio, 5)
+    box = fg[min_y:max_y + 1, min_x:max_x + 1]
+    row_counts = box.sum(axis=1)
+    lo = box.argmax(axis=1)
+    hi = box.shape[1] - 1 - box[:, ::-1].argmax(axis=1)
+    row_widths = [int(h - l + 1) if c else 0 for l, h, c in zip(lo, hi, row_counts)]
+    inner = int(row_counts.sum())
+    # 统计量沿用纯 Python 版的浮点运算顺序，保证两条路径结果完全一致
+    area = (max_x - min_x + 1) * (max_y - min_y + 1)
+    mean = sum(row_widths) / float(len(row_widths))
+    variance = sum((value - mean) ** 2 for value in row_widths) / float(len(row_widths))
+    cv = math.sqrt(variance) / mean if mean else 0.0
+    info["fill_fraction"] = round(inner / float(area), 5)
+    info["row_width_cv"] = round(cv, 5)
+    return True, None, info
+
+
+def _foreground_info_py(width, height, luma):
+    """无 numpy 时的纯 Python 版本（与上面的 numpy 版本结果一致）。"""
     edge = [luma[x] for x in range(width)]
     edge += [luma[(height - 1) * width + x] for x in range(width)]
     edge += [luma[y * width] for y in range(height)]
@@ -914,7 +991,7 @@ def _mask_iou(a, b, np):
     return float(np.logical_and(a, b).sum()) / union
 
 
-def stl_silhouette_checks(stl_path, view_paths, grid_size=None):
+def stl_silhouette_checks(stl_path, view_paths, grid_size=None, mesh=None):
     """R56：直接比较 STL 正交投影与三视图前景的归一化轮廓 IoU。
 
     R44/R51 的包围盒、填充率、行宽变异都是「形状统计量」，可被另一形状
@@ -939,7 +1016,9 @@ def stl_silhouette_checks(stl_path, view_paths, grid_size=None):
             f"轮廓级证据绑定需要 numpy/trimesh/Pillow: {exc}") from exc
 
     try:
-        mesh = trimesh.load(stl_path, force="mesh", process=False)
+        # geometry_checks 已用相同参数解析过同一个 STL 时直接复用，省一次全量解析
+        if mesh is None:
+            mesh = trimesh.load(stl_path, force="mesh", process=False)
         triangles = np.asarray(mesh.triangles, dtype=np.float64)
         if (triangles.ndim != 3 or triangles.shape[1:] != (3, 3)
                 or len(triangles) == 0):
@@ -974,11 +1053,9 @@ def stl_silhouette_checks(stl_path, view_paths, grid_size=None):
                                   / extents[v_axis] * (grid - 1))
             canvas = Image.new("1", (grid, grid), 0)
             draw = ImageDraw.Draw(canvas)
-            for triangle in projected:
-                draw.polygon([(float(triangle[0, 0]), float(triangle[0, 1])),
-                              (float(triangle[1, 0]), float(triangle[1, 1])),
-                              (float(triangle[2, 0]), float(triangle[2, 1]))],
-                             fill=1)
+            # 一次性转成 Python 浮点列表，比逐个 float(ndarray[i, j]) 快，像素结果相同
+            for a_, b_, c_ in projected.tolist():
+                draw.polygon([tuple(a_), tuple(b_), tuple(c_)], fill=1)
             mesh_mask = np.asarray(canvas, dtype=bool)
             png_mask, reason = _normalized_png_foreground(
                 path, grid, np, Image)
@@ -1500,8 +1577,11 @@ def file_verification_contract(report, manifest, verdict, stl_path,
     return True, True, None
 
 
-def geometry_checks(stl_path):
-    """只依赖 STL 文件本身的几何复验，返回 (checks, metrics)。"""
+def geometry_checks(stl_path, loaded=None):
+    """只依赖 STL 文件本身的几何复验，返回 (checks, metrics)。
+
+    loaded 为 dict 时把未处理的原始网格放进 loaded["raw"]，供轮廓检查复用。
+    """
     # R46：依赖缺失是执行错误（rc=2），不是验收结论。此前裸 traceback +
     # rc=1 会被 CI 当成「验收不通过」，且没有任何可读诊断。
     try:
@@ -1513,6 +1593,8 @@ def geometry_checks(stl_path):
             "缺依赖不是「验收不通过」，也不会降级为「通过」") from exc
 
     raw = trimesh.load(stl_path, force="mesh", process=False)
+    if loaded is not None:
+        loaded["raw"] = raw
     # process=True 按位置焊接顶点；未焊接的 STL 索引拓扑天然不闭合。
     # R53：旧实现把同一个 37MB STL 完整解析两遍（~1.04s），第二次只为拿到
     # 焊接副本。copy()+process() 在 final5 上逐项等价（面数/顶点/水密/
@@ -1619,7 +1701,8 @@ def verify(stl_path, report_path=None, manifest_path=None, stl_only=False,
     if not os.path.isfile(stl_path):
         raise FileNotFoundError(f"STL 不存在或不是文件: {stl_path}")
 
-    checks, metrics = geometry_checks(stl_path)
+    loaded = {}
+    checks, metrics = geometry_checks(stl_path, loaded)
     if strict_single_body:
         checks["single_body"] = bool(metrics.get("connected_parts") == 1)
     result["checks"].update(checks)
@@ -1752,7 +1835,7 @@ def verify(stl_path, report_path=None, manifest_path=None, stl_only=False,
         sil_ok, sil_reason, sil_details = True, None, []
         if rb_ok:
             sil_ok, sil_reason, sil_details = stl_silhouette_checks(
-                stl_path, view_paths)
+                stl_path, view_paths, mesh=loaded.get("raw"))
         reasons = [r for r in (ev_reason, rb_reason, sil_reason) if r]
         result["checks"]["evidence_index_valid"] = bool(
             ev_ok and rb_ok and sil_ok)

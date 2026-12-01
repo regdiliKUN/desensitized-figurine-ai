@@ -492,7 +492,13 @@ def repair_with_blender(mesh, ref_mask=None, ref_info=None, voxel_mm=0.25,
                 return mesh, {"accepted": False, "reason": "Blender 修复失败",
                               "returncode": proc.returncode,
                               "output_tail": output_tail, "stats": stats}
-            repaired = load_mesh(dst)
+            try:
+                repaired = load_mesh(dst)
+            except SystemExit as exc:
+                # load_mesh 用 SystemExit 报"无法解析"，必须在这里接住，才能回退到修复前的网格
+                return mesh, {"accepted": False,
+                              "reason": f"Blender 修复结果无法读取，已回退: {exc}",
+                              "output_tail": output_tail, "stats": stats}
     except subprocess.TimeoutExpired:
         return mesh, {"accepted": False, "reason": f"Blender 修复超时（>{timeout}s）",
                       "stats": stats}
