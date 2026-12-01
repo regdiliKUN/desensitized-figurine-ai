@@ -5,7 +5,7 @@
 ## 打开
 
 按原来的方式打开控制中心，在“修改已有图片”卡片底部展开“扩图、人体打点与发束引导”。原多栏卡片布局、原有修图表单和按钮保留。
-也可双击 `E:\AI\打开扩图补全.bat`，它会打开同一个控制中心并定位到该展开区域，不再打开独立布局。
+也可双击 `E:\Figure AI\打开扩图补全.bat`，它会打开同一个控制中心并定位到该展开区域，不再打开独立布局。
 旧的已打开控制服务不能加载新增接口，需要重新启动。页面通过本机控制服务打开，不能直接双击 HTML。
 生成时会自动检查并启动 ComfyUI。
 
@@ -41,9 +41,9 @@ Qwen 对小范围补全自动裁剪目标周围的上下文，生成后还原到
 ## 工程和输出
 
 - “导出工程 JSON”：下载当前设置和标注，不复制原图；请保留原图路径。
-- “保存工程和引导图”：保存到 `E:\AI\ComfyUI\output\completion_projects\随机编号\`，包括 project.json、expanded.png（真实透明画布）、mask.png、pose.png、lines.png、guide.png。
+- “保存工程和引导图”：保存到 `E:\Figure AI\ComfyUI\output\completion_projects\随机编号\`，包括 project.json、expanded.png（真实透明画布）、mask.png、pose.png、lines.png、guide.png。
 - “载入工程”：读取上述 JSON，重新载入原图及独立标注。已保存工程记录原图摘要，原图内容改变后会要求重新载入。
-- 成品：`E:\AI\ComfyUI\output\completion_编号_方案.png`。
+- 成品：`E:\Figure AI\ComfyUI\output\completion_编号_方案.png`。
 - 实际生成的工作流、种子与结果路径保存在工程文件夹，便于复查。
 - 最终尺寸等于扩展后的原图尺寸。Qwen固定约100万像素采样，以匹配参考编码的空间尺寸；SDXL可选0.5／1.0／1.5百万像素。新增部分并不是原生逐像素生成的原图分辨率细节。
 
@@ -54,4 +54,4 @@ Qwen 对小范围补全自动裁剪目标周围的上下文，生成后还原到
 同时只运行一个控制中心任务。显存不足或工作流失败时查看页面日志；失败工程保留，可调整后重试。不要在任务运行中关闭 ComfyUI。
 
 实现文件：completion.py、completion-panel.html、completion.js；新增面板内嵌于启动器.html，接口在control_server.py。旧的 /completion 地址会跳转到原控制中心对应区域。
-后端检查：使用 ComfyUI venv 运行 `python -m unittest discover -s E:\AI\tests -p test_completion.py -v`。
+后端检查：使用 ComfyUI venv 运行 `python -m unittest discover -s "E:\Figure AI\tests" -p test_completion.py -v`。跑**全部**测试时建议用生产解释器 `~/.venvs/cadquery/Scripts/python.exe`（带 manifold3d / vtkmodules，底座与抽壳的几何测试需要它们）；用 ComfyUI venv 跑全量也可以，这 3 个几何测试会显示 `skipped` 而不是报错。

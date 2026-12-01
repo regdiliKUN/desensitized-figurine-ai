@@ -1,0 +1,36 @@
+# 洛丽塔验证 v0：GarmentCode 现成组件手动调参
+# 贴身上衣 + 泡泡短袖 + 腰带 + 两层抽褶分段裙
+design:
+  meta:
+    upper: FittedShirt
+    wb: FittedWB
+    bottom: SkirtLevels
+  shirt:
+    length: 1.0
+  collar:
+    f_collar: CircleNeckHalf
+    b_collar: CircleNeckHalf
+    width: 0.1
+    fc_depth: 0.5
+  sleeve:
+    sleeveless: true
+    armhole_shape: ArmholeCurve
+    length: 0.3
+    connecting_width: 0.3
+    end_width: 1.6          # 袖口放宽 + 抽褶 => 泡泡感
+    connect_ruffle: 1.8     # 袖山抽褶
+    sleeve_angle: 10
+  waistband:
+    waist: 1.0
+    width: 0.2
+  levels-skirt:
+    base: Skirt2
+    level: Skirt2
+    num_levels: 2
+    level_ruffle: 1.6
+    length: 0.45
+    rise: 1
+    base_length_frac: 0.4
+  skirt:
+    ruffle: 1.6
+    length: 0.45

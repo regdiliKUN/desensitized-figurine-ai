@@ -20,6 +20,8 @@ import hashlib
 import json
 import os
 import platform
+from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -241,7 +243,7 @@ def verify_exported_stl(stl_path, mesh):
     return _file_verify.json_safe(fv)
 
 
-def export_mesh_atomic(mesh, out_path, fmt, verify_mesh=None):
+def export_mesh_atomic(mesh, out_path, fmt, verify_mesh=None, keep_rejected=False):
     """R57：把「可能产生半成品」的导出限制在目标同目录的 staging 内。
 
     ``mesh.export(out_path)`` 直接写最终路径时，磁盘写满、进程被中断或
@@ -268,6 +270,8 @@ def export_mesh_atomic(mesh, out_path, fmt, verify_mesh=None):
         fv = None
         if fmt == "stl" and verify_mesh is not None:
             fv = verify_exported_stl(staged, verify_mesh)
+            if fv.get("pass") is not True and not keep_rejected:
+                raise ValueError(f"STL 文件级复验失败：{fv.get('error') or fv.get('checks')}")
             # 复验发生在 staging 文件上，但报告/清单必须记录最终交付路径。
             if isinstance(fv, dict):
                 fv["stl"] = out_abs
@@ -297,7 +301,29 @@ def apply_file_verification(verdict, fv):
     return out
 
 
-def drop_floating_parts(mesh):
+# 移植自 AI3D blender/postprocess.py 的两个几何常量（同一语义只允许一个写点）
+SHELL_VOLUME_RATIO = 0.02       # 薄壳告警：实体体积 < 包围盒 × 2%
+
+
+def height_basis_extent(ext, basis="z"):
+    """``--height`` 缩放时以哪条边为"高度"（纯函数，便于回归测试）。
+
+    ``z``（默认）：扶正后按 Z 轴高度——手办竖立时正确，R29 原行为。
+    ``auto``：按最大边。移植自 AI3D ``scale_plan``。AI3D 原版写成
+    ``z if z > max(x,y)*1.2 else max(x,y,z)``，但 z 大于 max(x,y)×1.2 时必然也是最大边，
+    两个分支返回同一个值——条件在数学上是冗余的，整个函数恒等于 ``max(x,y,z)``。
+    这里直接取最大边，不再携带那个空转的 1.2 阈值。
+    扁平浮雕 100×100×40 按 z=40 缩放到 80 mm 会把最大边放大到 200 mm；auto 把它放大到 80 mm。
+    """
+    ext = np.asarray(ext, dtype=float).reshape(-1)
+    if ext.shape[0] < 3 or not np.all(np.isfinite(ext[:3])):
+        return 0.0
+    if basis == "auto":
+        return float(ext.max())
+    return float(ext[2])
+
+
+def drop_floating_parts(mesh, keep_parts_ratio=0.0):
     """R29：剔除与主实体不相连的悬空闭合壳，只保留面数最多的连通块。
 
     Blender 体素重建会在发丝断环、薄壁附近留下互不相连的微小闭合体；
@@ -305,13 +331,20 @@ def drop_floating_parts(mesh):
     从未进入验收口径。这里按**拓扑连通性**而不是面数阈值剔除：能连到
     主体的发丝细节一定属于最大连通块，不受影响；被删的只有悬空碎料。
 
+    ``keep_parts_ratio > 0`` 时同时保留面数 ≥ 主块面数 × ratio 的独立部件
+    （分离的道具、底座、手持物）。阈值语义移植自 AI3D ``keep_components``
+    的 ≥1% 策略：按**相对主块的比例**而非绝对面数，1/200 面的小饰件在大模型
+    上仍是"真部件"，在 1 万面的小模型上才是碎屑。默认 0.0 = 旧行为。
+
     返回 ``(网格, info)``。任何异常、空网格、或清理后主体不再闭合/体积
     非正时都原样回退并写明原因 —— 绝不为了"干净"把主体弄坏。
     """
     import trimesh
 
+    keep_ratio = max(0.0, min(float(keep_parts_ratio or 0.0), 1.0))
     info = {
         "enabled": True, "accepted": False, "reason": None,
+        "keep_parts_ratio": keep_ratio,
         "connected_parts_before": None, "connected_parts_after": None,
         "faces_before": int(len(mesh.faces)), "faces_after": int(len(mesh.faces)),
         "removed_parts": 0, "removed_faces": 0,
@@ -331,17 +364,26 @@ def drop_floating_parts(mesh):
             return mesh, info
         part_faces = [int(len(q.faces)) for q in parts]
         main_idx = int(np.argmax(part_faces))
-        main = parts[main_idx]
         main_faces = part_faces[main_idx]
+        # keep_parts_ratio=0 → 只留主块（R29 原行为）；>0 → 另收相对主块够大的独立部件
+        keep_idx = [main_idx]
+        if keep_ratio > 0:
+            keep_idx = [i for i, n in enumerate(part_faces) if n >= main_faces * keep_ratio]
+            if main_idx not in keep_idx:
+                keep_idx.append(main_idx)
+        removed_idx = [i for i in range(len(parts)) if i not in keep_idx]
         removed_vol = 0.0
-        for i, q in enumerate(parts):
-            if i == main_idx:
-                continue
-            v = float(q.volume)
+        for i in removed_idx:
+            v = float(parts[i].volume)
             if np.isfinite(v):
                 removed_vol += abs(v)
-        cleaned = trimesh.Trimesh(vertices=main.vertices.copy(),
-                                  faces=main.faces.copy(), process=True)
+        if len(keep_idx) == 1:
+            kept = parts[keep_idx[0]]
+        else:
+            # 多部件保留：不能用 process=True 把恰好贴点的两个部件焊到一起
+            kept = trimesh.util.concatenate([parts[i] for i in keep_idx])
+        cleaned = trimesh.Trimesh(vertices=kept.vertices.copy(),
+                                  faces=kept.faces.copy(), process=(len(keep_idx) == 1))
         if len(cleaned.faces) == 0 or not bool(np.all(np.isfinite(cleaned.vertices))):
             info["reason"] = "剔除后网格为空或含非有限坐标，回退原网格"
             return mesh, info
@@ -350,13 +392,22 @@ def drop_floating_parts(mesh):
             info["reason"] = "剩余主体非闭合或体积非正，回退原网格"
             return mesh, info
         remaining = cleaned.split(only_watertight=False)
+        if keep_ratio == 0:
+            # 默认路径：字段与 R29 原实现逐字节一致，不改既有报告口径
+            removed_parts, removed_faces = len(parts) - 1, int(info["faces_before"] - main_faces)
+            reason = f"保留最大连通块，剔除 {removed_parts} 个悬空碎块"
+        else:
+            removed_parts = len(removed_idx)
+            removed_faces = int(sum(part_faces[i] for i in removed_idx))
+            reason = (f"保留 {len(keep_idx)} 个部件（≥主块 {keep_ratio:.1%}），"
+                       f"剔除 {removed_parts} 个悬空碎块")
         info.update({
             "accepted": True,
-            "reason": f"保留最大连通块，剔除 {len(parts) - 1} 个悬空碎块",
+            "reason": reason,
             "connected_parts_after": len(remaining),
             "faces_after": int(len(cleaned.faces)),
-            "removed_parts": len(parts) - 1,
-            "removed_faces": int(info["faces_before"] - main_faces),
+            "removed_parts": removed_parts,
+            "removed_faces": removed_faces,
             "removed_volume_mm3": round(removed_vol, 6),
             "main_body_face_ratio": round(main_faces / max(info["faces_before"], 1), 6),
             "watertight_after": True,
@@ -441,7 +492,13 @@ def repair_with_blender(mesh, ref_mask=None, ref_info=None, voxel_mm=0.25,
                 return mesh, {"accepted": False, "reason": "Blender 修复失败",
                               "returncode": proc.returncode,
                               "output_tail": output_tail, "stats": stats}
-            repaired = load_mesh(dst)
+            try:
+                repaired = load_mesh(dst)
+            except SystemExit as exc:
+                # load_mesh 用 SystemExit 报"无法解析"，必须在这里接住，才能回退到修复前的网格
+                return mesh, {"accepted": False,
+                              "reason": f"Blender 修复结果无法读取，已回退: {exc}",
+                              "output_tail": output_tail, "stats": stats}
     except subprocess.TimeoutExpired:
         return mesh, {"accepted": False, "reason": f"Blender 修复超时（>{timeout}s）",
                       "stats": stats}
@@ -641,8 +698,7 @@ def solidify(m, pitch_ratio=0.005, keep_largest=True, min_face_ratio=0.005):
     vg = m.voxelized(pitch)
     vg.fill()
     s = vg.marching_cubes  # trimesh 5.x: 属性，不是方法
-    s.apply_translation(vg.translation)
-    s.apply_scale(vg.scale)
+    s.apply_transform(vg.transform)
 
     if keep_largest:
         parts = s.split(only_watertight=False)
@@ -723,14 +779,14 @@ def orient_upright(m, preferred_axis="z"):
             return m, "已竖立(Z轴)，贴地"
 
         # 需要旋转：把最长轴对齐到 Z
-        if longest == 0:  # X 最长 → 绕 Y 转 90°
-            angle = np.pi / 2
-            rot_axis = [0, 1, 0]
-            desc = f"X→Z (绕Y转90°)"
-        else:  # Y 最长 → 绕 X 转 -90°
+        if longest == 0:  # X 最长 → 绕 Y 转 -90°
             angle = -np.pi / 2
+            rot_axis = [0, 1, 0]
+            desc = f"X→Z (绕Y转-90°)"
+        else:  # Y 最长 → 绕 X 转 90°
+            angle = np.pi / 2
             rot_axis = [1, 0, 0]
-            desc = f"Y→Z (绕X转-90°)"
+            desc = f"Y→Z (绕X转90°)"
 
         import trimesh
         R = trimesh.transformations.rotation_matrix(angle, rot_axis)
@@ -755,129 +811,113 @@ def add_base_plate(m, thickness_ratio=0.03, radius_margin=1.05, smooth=True):
     返回 (mesh, 底座尺寸描述)
     """
     import trimesh
-    try:
-        v = np.asarray(m.vertices)
-        ext = v.max(axis=0) - v.min(axis=0)
-        h = ext[2]  # 模型总高
-        plate_h = max(h * thickness_ratio, 0.5)  # 至少 0.5 单位厚
+    if not m.is_volume:
+        raise ValueError("加底座需要水密且法线朝外的实体")
+    v = np.asarray(m.vertices)
+    h = float(m.extents[2])
+    z_min = float(m.bounds[0, 2])
+    plate_h = max(h * thickness_ratio, 0.5)
+    contact = v[v[:, 2] <= z_min + plate_h, :2]
+    center = np.median(contact, axis=0)
+    radius = max(float(np.linalg.norm(contact - center, axis=1).max()) * radius_margin,
+                 h * 0.03, plate_h)
+    plate = trimesh.creation.cylinder(radius=radius, height=plate_h, sections=96)
+    plate.apply_translation([*center, z_min + plate_h / 2])
+    combined = trimesh.boolean.union([m, plate], engine="manifold")
+    if not combined.is_volume or combined.body_count != 1:
+        raise ValueError("底座未与模型融合成单一实体，请检查脚底位置和分件")
+    return combined, f"半径{radius:.2f}×厚{plate_h:.2f}，中心({center[0]:.2f},{center[1]:.2f})"
 
-        # ★ 底部区域（最低 5% 的顶点）求底座中心与半径。
-        #   旧实现用 max(XY 包围盒)，一旦网格里混进背景板，底座会被撑得比主体还大，
-        #   把整块背景焊进成品；且中心硬编码 [0,0]，未扶正/未居中的模型会偏出底座。
-        #   改用「中位数中心 + 95 分位半径」，对少量离群背景顶点稳健。
-        bottom_z = v[:, 2].min() + h * 0.05
-        bottom_mask = v[:, 2] < bottom_z
-        bottom_pts = v[bottom_mask] if bottom_mask.sum() >= 10 else v
-        center_xy = np.median(bottom_pts[:, :2], axis=0)
-        radial = np.linalg.norm(bottom_pts[:, :2] - center_xy, axis=1)
-        plate_r = float(np.percentile(radial, 95) * radius_margin)
-        plate_r = float(np.clip(plate_r, h * 0.03, max(ext[0], ext[1]) * 0.65))
 
-        # 创建圆柱底座（对齐主体底部中心，而非世界原点）
-        plate = trimesh.creation.cylinder(
-            radius=plate_r, height=plate_h,
-            sections=64,
-            translation=[float(center_xy[0]), float(center_xy[1]),
-                         v[:, 2].min() + plate_h / 2]
-        )
+def _solid_grid(mesh, pitch, shape, origin):
+    """Rasterize a closed mesh with VTK's scanline stencil; array axes are XYZ."""
+    from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray, vtk_to_numpy
+    from vtkmodules.vtkCommonCore import vtkPoints
+    from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
+    from vtkmodules.vtkImagingStencil import vtkPolyDataToImageStencil, vtkImageStencilToImage
 
-        # 倒角（可选）
-        if smooth:
-            try:
-                from trimesh.inertia import principal_inertia
-                # 简单方式：用 subdivision 平滑边缘
-                plate = trimesh.subdivide(plate)
-            except Exception:
-                pass
-
-        # 合并：只焊接重合顶点，不做 fill_holes。
-        # 旧实现在非水密网格上盲目 fill_holes，会把背景板与角色缝成一块薄壳。
-        combined = trimesh.util.concatenate([m, plate])
-        combined.merge_vertices()
-
-        desc = (f"半径{plate_r:.2f}×厚{plate_h:.2f} (占高{plate_h/h:.1%})，"
-                f"中心({center_xy[0]:.2f},{center_xy[1]:.2f})")
-        return combined, desc
-    except Exception as e:
-        print(f"    (底座跳过: {type(e).__name__}: {e})")
-        return m, "跳过"
+    points = vtkPoints()
+    points.SetData(numpy_to_vtk(np.ascontiguousarray(mesh.vertices, dtype=np.float64), deep=True))
+    cells = vtkCellArray()
+    offsets = np.arange(len(mesh.faces) + 1, dtype=np.int64) * 3
+    cells.SetData(numpy_to_vtkIdTypeArray(offsets, deep=True),
+                  numpy_to_vtkIdTypeArray(np.ascontiguousarray(mesh.faces).ravel(), deep=True))
+    poly = vtkPolyData()
+    poly.SetPoints(points)
+    poly.SetPolys(cells)
+    stencil = vtkPolyDataToImageStencil()
+    stencil.SetInputData(poly)
+    stencil.SetOutputOrigin(*origin)
+    stencil.SetOutputSpacing(pitch, pitch, pitch)
+    stencil.SetOutputWholeExtent(0, shape[0]-1, 0, shape[1]-1, 0, shape[2]-1)
+    raster = vtkImageStencilToImage()
+    raster.SetInputConnection(stencil.GetOutputPort())
+    raster.SetInsideValue(1)
+    raster.SetOutsideValue(0)
+    raster.SetOutputScalarTypeToUnsignedChar()
+    raster.Update()
+    values = vtk_to_numpy(raster.GetOutput().GetPointData().GetScalars())
+    return values.reshape(tuple(shape), order="F").astype(bool)
 
 
 def hollow_mesh(m, wall_thickness_ratio=0.05, min_shell=0.3):
-    """抽壳：把实心模型变成空心壳体，省树脂、减重量、降低打印成本。
-
-    原理：
-      1. 把模型缩小 wall_thickness 倍（向内偏移）
-      2. 从底部挖一个排水/注树脂孔
-      3. 外壳 - 内壳 = 空心体
-
-    ★ 光固化打印手办标准做法：1-3mm 壁厚，底部开孔让树脂流出。
-    ★ 需要模型是水密的，否则偏移会失败。
-
-    参数：
-      wall_thickness_ratio: 壁厚占模型对角线的比例（0.05 = 5%）
-      min_shell:            最小壁厚（单位与模型一致）
-
-    返回 (mesh, 壁厚描述)
-    """
+    """Offset an inner surface by Euclidean distance; keep the original outer triangles."""
+    from scipy import ndimage
+    from skimage.measure import marching_cubes
     import trimesh
-    try:
-        if not m.is_watertight:
-            print("    (抽壳需要水密模型，跳过)")
-            return m, "跳过(非水密)"
 
-        v = np.asarray(m.vertices)
-        ext = v.max(axis=0) - v.min(axis=0)
-        diag = float(np.linalg.norm(ext))
-        wall = max(diag * wall_thickness_ratio, min_shell)
-
-        # 向内偏移生成内壳
-        inner = m.copy()
-        # 用顶点向质心方向收缩模拟 offset
-        centroid = v.mean(axis=0)
-        direction = v - centroid
-        norms = np.linalg.norm(direction, axis=1, keepdims=True)
-        norms = np.maximum(norms, 1e-9)
-        # 缩短 wall 的比例
-        scale_factor = 1.0 - wall / (diag / 2)
-        if scale_factor <= 0.3:
-            print(f"    (壁厚 {wall:.2f} 相对模型过大，限制到 70%% 偏移)")
-            scale_factor = 0.3
-        inner_vertices = centroid + direction * scale_factor
-        inner.vertices = inner_vertices
-
-        # 从底部开孔（切除内壳底部的一个圆区域）
-        z_min = inner.vertices[:, 2].min()
-        z_cut = z_min + wall * 2  # 开孔高度 = 2倍壁厚
-        cut_mask = inner.vertices[:, 2] < z_cut
-        if cut_mask.sum() > 0:
-            # 把底部顶点上推到 z_cut（等效于切掉底部）
-            inner.vertices[cut_mask, 2] = z_cut
-            inner.merge_vertices()
-            try:
-                inner.update_faces(inner.nondegenerate_faces())
-            except Exception:
-                pass
-
-        # 外壳 - 内壳 = 空心壳体
-        # trimesh 没有直接的 boolean difference，用 concatenate + 修复
-        # 方法：翻转内壳法线后合并（这样内壳变成内表面）
-        inner.invert()
-        combined = trimesh.util.concatenate([m, inner])
-        combined.merge_vertices()
-        try:
-            combined.update_faces(combined.nondegenerate_faces())
-            combined.update_faces(combined.unique_faces())
-            combined.fill_holes()
-        except Exception:
-            pass
-
-        wall_mm = wall * 1000 if diag > 1 else wall  # 自动单位
-        desc = f"壁厚{wall:.2f} (占对角线{wall_thickness_ratio:.0%})"
-        return combined, desc
-    except Exception as e:
-        print(f"    (抽壳跳过: {type(e).__name__}: {e})")
-        return m, "跳过"
+    if not m.is_volume or m.body_count != 1:
+        raise ValueError("抽壳需要单一、封闭且法线朝外的实体")
+    ext = m.extents
+    wall = max(float(np.linalg.norm(ext)) * wall_thickness_ratio, min_shell)
+    # A bounded distance transform. Refuse a grid which cannot resolve this wall.
+    pitch = max(min(wall / 8, 0.35), (np.prod(ext) / 12_000_000) ** (1 / 3))
+    shape = np.ceil(ext / pitch).astype(int) + 7
+    if pitch > wall / 4 or np.prod(shape, dtype=np.float64) > 20_000_000:
+        raise ValueError("当前尺寸与壁厚需要更细的距离场，请按分件抽壳或增加壁厚")
+    origin = m.bounds[0] - 3.25 * pitch
+    solid = _solid_grid(m, pitch, shape, origin)
+    distance = ndimage.distance_transform_edt(solid).astype(np.float32)
+    # The first exterior sample is up to one voxel beyond the original surface.
+    # Use a conservative isovalue and interpolate instead of rescaling the mesh.
+    level = wall / pitch + 1.0
+    labels, count = ndimage.label(distance > level)
+    if not count:
+        raise ValueError("指定壁厚没有留下可用内腔")
+    if count > 1:
+        raise ValueError(f"该壁厚产生 {count} 个隔离内腔，请分件或调整壁厚后分别设置排液孔")
+    radius = max(1.0, min(wall, 2.5))
+    occupied = labels != 0
+    # Start at the lowest cross-section that can contain the complete drain.
+    z_start = int(np.flatnonzero(occupied.any(axis=(0, 1)))[0])
+    hole = None
+    for z in range(z_start, shape[2]-1):
+        clear = ndimage.distance_transform_edt(occupied[:, :, z])
+        available = float(clear.max()) * pitch - pitch
+        if available >= 1.0:
+            centers = np.argwhere(clear == clear.max())
+            x, y = centers[np.argmin(np.linalg.norm(centers - centers.mean(axis=0), axis=1))]
+            column = solid[x, y, :z+1]
+            if np.count_nonzero(np.diff(column.astype(np.int8)) == 1) == 1:
+                radius = min(radius, available)
+                hole = (x, y, z)
+                break
+    if hole is None:
+        raise ValueError("未找到从底部直通内腔且能容纳排液孔的位置")
+    verts, faces, _, _ = marching_cubes(distance, level=level, allow_degenerate=False)
+    cavity = trimesh.Trimesh(vertices=origin + verts * pitch, faces=faces, process=True)
+    cavity.fix_normals()
+    if not cavity.is_volume or cavity.body_count != 1:
+        raise ValueError("内偏移产生了无法独立排液的腔体")
+    x, y, z = origin + np.asarray(hole) * pitch
+    bottom = float(m.bounds[0, 2]) - pitch
+    drain = trimesh.creation.cylinder(radius=radius, height=z-bottom, sections=64)
+    drain.apply_translation([x, y, (z+bottom)/2])
+    result = trimesh.boolean.difference([m, cavity, drain], engine="manifold")
+    if not result.is_volume or result.body_count != 1 or not 0 < result.volume < m.volume:
+        raise ValueError("排液孔未连通内外表面或抽壳后实体失效")
+    return result, (f"目标壁厚{wall:.2f}mm，距离场步长{pitch:.3f}mm，"
+                    f"排液孔直径{2*radius:.2f}mm，中心({x:.2f},{y:.2f})")
 
 
 def print_diagnostic(m):
@@ -936,12 +976,41 @@ def print_diagnostic(m):
     except Exception:
         pass
 
+    # 7) 薄壳告警（移植自 AI3D voxelShellWarning）：体素/拓扑重建后若实体体积
+    #    不到包围盒的 2%，多半是把表面重建成了一层皮；切片软件会按壁厚 0 处理。
+    #    只对闭合体判断——开放网格的有符号体积没有物理意义。
+    try:
+        if wt and bool(m.is_volume):
+            bbox_vol = float(np.prod(np.maximum(ext, 1e-9)))
+            vol = abs(float(m.volume))
+            fill = vol / bbox_vol if bbox_vol > 0 else 0.0
+            if 0 < fill < SHELL_VOLUME_RATIO:
+                warnings.append(f"⚠ 体积仅为包围盒的 {fill:.1%}（<{SHELL_VOLUME_RATIO:.0%}），"
+                                f"疑似薄壳，请在切片软件检查实体壁厚")
+            else:
+                print(f"  ✓ 实体填充率: {fill:.1%}（包围盒）")
+    except Exception:
+        pass
+
     for w in warnings:
         print(f"  {w}")
     for i in issues:
         print(f"  {i}")
 
     return len(issues) == 0
+
+
+def emit_progress(pct, stage):
+    """向父进程（job_runner）打一行结构化进度：``[FIG_PROGRESS] {"pct": N, "stage": "..."}``。
+
+    与 ``[FIG_ARTIFACT]`` 同一套行协议；job_runner 解析后写进 /api/status 的 state.progress，
+    前端状态栏显示"运行中 35% · Blender 修复"。百分比按执行顺序单调递增
+    （移植自 AI3D 的 PROGRESS 约定），独立命令行运行时这行也只是普通日志，无害。
+    """
+    try:
+        print(f"[FIG_PROGRESS] {json.dumps({'pct': int(pct), 'stage': str(stage)}, ensure_ascii=False)}", flush=True)
+    except Exception:  # noqa: BLE001 - 进度是装饰，绝不能影响导出
+        pass
 
 
 def _sha256_file(path):
@@ -953,7 +1022,7 @@ def _sha256_file(path):
 
 
 def write_manifest(outdir, base, args, started, outputs, fidelity_report=None,
-                   ref_image=None, file_verification=None):
+                   ref_image=None, file_verification=None, published_dir=None):
     """记录一次转换的完整可复现上下文：命令、解释器、输入/输出哈希、耗时。
 
     指标报告回答「好不好」，manifest 回答「这是怎么来的」。两者分开写，
@@ -982,6 +1051,9 @@ def write_manifest(outdir, base, args, started, outputs, fidelity_report=None,
         "file_verification": file_verification,
         "verdict": (fidelity_report or {}).get("verdict"),
     }
+    if published_dir:
+        for output in manifest["outputs"]:
+            output["path"] = str(published_dir / Path(output["path"]).name)
     path = os.path.join(outdir, f"{base}_manifest.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
@@ -1029,7 +1101,7 @@ def main():
     ap = argparse.ArgumentParser(
         description="高精度模型后处理：尺寸校正 + 减面 + 水密化 + 扶正 + 底座 + 抽壳 + 格式转换")
     ap.add_argument("input")
-    ap.add_argument("--to", nargs="*", default=["glb", "stl", "3mf", "obj", "ply"],
+    ap.add_argument("--to", nargs="*", default=None,
                     help="目标格式，可多个：glb stl 3mf obj ply fbx usdz")
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--out-prefix", default=None, help="输出文件名前缀")
@@ -1055,6 +1127,9 @@ def main():
                          "实测在非流形网格上提前平滑会产生坑点/尖刺")
     ap.add_argument("--height", type=float, default=0.0,
                     help="成品高度(mm)。指定后按模型实际高度自动缩放，取代 --scale")
+    ap.add_argument("--height-basis", choices=["z", "auto"], default="z",
+                    help="按 --height 缩放时的基准边：z=按 Z 轴高度（默认，手办竖立时正确）；"
+                         "auto=按最大边——扁平浮雕用 z 会把最大边放大 2 倍以上")
     # ★★ 手板制作增强参数 ★★
     ap.add_argument("--orient", action="store_true", default=True,
                     help="自动扶正朝向（使模型竖立在 Z 轴上）。默认开启")
@@ -1103,9 +1178,18 @@ def main():
     # R29：R28 只能告警的悬空碎块，现在可在导出前剔除、或作为硬门禁拒绝。
     ap.add_argument("--drop-floating-parts", action="store_true",
                     help="导出前剔除与主实体不相连的悬空闭合壳（只保留最大连通块）")
+    ap.add_argument("--keep-parts-ratio", type=float, default=0.0,
+                    help="配合 --drop-floating-parts：面数 >= 主块×该比例的独立部件也保留（如 0.01），"
+                         "用于分离的道具/底座；默认 0 = 只留最大块")
     ap.add_argument("--strict-single-body", action="store_true",
                     help="落地 STL 必须是单一连通实体，否则验收 FAIL 并返回非零（仅对 stl 生效）")
     a = ap.parse_args()
+    if a.to is None:
+        a.to = ["glb", "stl", "3mf", "obj", "ply"]
+        source = Path(a.input).resolve()
+        target = (Path(a.out_dir).resolve() if a.out_dir else source.parent) / (a.out_prefix or source.stem)
+        if target.parent == source.parent and target.name == source.stem:
+            a.to = [fmt for fmt in a.to if "." + fmt != source.suffix.lower()]
     arg_errors = validate_args(a)
     if arg_errors:
         for msg in arg_errors:
@@ -1140,12 +1224,78 @@ def main():
         os.makedirs(outdir, exist_ok=True)
     except OSError as exc:
         raise SystemExit(f"[!] 输出目录不可写: {outdir} ({exc})")
+    outdir = Path(os.path.abspath(outdir))
+    if base in ("", ".", "..") or Path(base).name != base or any(c in base for c in '<>:"/\\|?*'):
+        print("[!] 无效的输出文件名前缀")
+        return 2
+    stage = Path(tempfile.mkdtemp(prefix=".print-run-", dir=outdir))
+    try:
+        rc = _convert(a, base, stage, outdir, started)
+        if rc:
+            _keep_failure(stage, outdir, base, f"转换或验收失败 (rc={rc})")
+            return rc
+        from print_publication import publish
+        manifest = outdir / f"{base}_manifest.json"
+        outputs = {outdir / f.name: f for f in stage.iterdir()}
+        report_name = f"{base}_fidelity.json"
+        if a.fidelity_report and outdir / report_name in outputs:
+            target = Path(a.fidelity_report).resolve()
+            report = outputs.pop(outdir / report_name)
+            if target.suffix.lower() != ".json" or target in {p.resolve() for p in outputs}:
+                raise ValueError("保真报告与其他产物重名或后缀不是 JSON")
+            outputs[(outdir / report_name) if target == (outdir / report_name).resolve() else target] = report
+        # Reports named by convention must describe this model generation.
+        for suffix in ("_repair.json", "_fidelity.json"):
+            outputs.setdefault(outdir / (base + suffix), None)
+        protected = {Path(x).resolve() for x in (a.input, a.ref, a.ref_image,
+                                                  _resolve_ref_image(a.input, a.ref_image)) if x}
+        if protected.intersection(p.resolve() for p in outputs):
+            raise ValueError("导出文件与输入模型或参考文件重名")
+        publish(outdir, outputs, manifest)
+        print(f"[✓] 验收通过，已发布到 {outdir}")
+        return 0
+    except SystemExit as exc:
+        _keep_failure(stage, outdir, base, str(exc))
+        raise
+    except (OSError, RuntimeError, ValueError, ImportError) as exc:
+        _keep_failure(stage, outdir, base, str(exc))
+        print(f"[✗] 转换失败：{exc}")
+        return 1
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+
+
+def _keep_failure(stage, outdir, base, reason):
+    rejected = outdir / "failed_runs" / (base + "_" + stage.name.removeprefix(".print-run-"))
+    rejected.parent.mkdir(exist_ok=True)
+    (stage / "failure.txt").write_text(reason + "\n", encoding="utf-8")
+    # Rejected copies carry their own paths, so they cannot attest to a previous
+    # good model in the official directory.
+    for suffix in ("_manifest.json", "_fidelity.json"):
+        path = stage / (base + suffix)
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (ValueError, OSError):
+                continue  # Preserve an incomplete diagnostic as written.
+            if data.get("file_verification") and data["file_verification"].get("stl"):
+                data["file_verification"]["stl"] = str(rejected / (base + ".stl"))
+            for output in data.get("outputs", []):
+                output["path"] = str(rejected / Path(output["path"]).name)
+            path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    stage.rename(rejected)
+    print(f"[!] 本次失败的诊断目录: {rejected}")
+
+
+def _convert(a, base, outdir, destination, started):
     input_abs = os.path.normcase(os.path.abspath(a.input))
-    if outdir == os.path.dirname(os.path.abspath(a.input)) and not a.out_prefix:
+    if destination == Path(a.input).resolve().parent and not a.out_prefix:
         print("[!] 未指定 --out-dir/--out-prefix，产物将写入输入文件所在目录；"
               "与输入同名的格式会被自动跳过以防覆盖")
 
     print(f"[*] 载入: {a.input}")
+    emit_progress(8, "载入模型")
     m = load_mesh(a.input)
     print(f"    顶点 {len(m.vertices):,}  面 {len(m.faces):,}")
 
@@ -1224,6 +1374,7 @@ def main():
               f"watertight={m.is_watertight}, pitch={pitch:.5f}")
     elif not a.no_repair:
         m, rep = repair_mesh(m, a.aggressive)
+        emit_progress(30, "修复网格")
         print("[*] 修复:")
         for k, v in rep.items():
             print(f"      {k}: {v}")
@@ -1267,10 +1418,15 @@ def main():
         print(f"    -> {orient_desc}")
 
     # 6) 按成品高度缩放（商业手办最实用的参数）
+    emit_progress(58, "尺寸与朝向")
     if a.height > 0:
         v0 = np.asarray(m.vertices)
+        ext0 = v0.max(axis=0) - v0.min(axis=0)
         # ★ 修复：扶正后高度在 Z 轴，不是 Y 轴
-        h = float(v0[:, 2].max() - v0[:, 2].min())
+        basis = getattr(a, "height_basis", "z")
+        h = height_basis_extent(ext0, basis)
+        if basis == "auto" and h != float(ext0[2]):
+            print(f"[*] --height-basis auto：Z 不是主方向 {np.round(ext0, 2).tolist()}，改按最大边缩放")
         if h > 0:
             sc = a.height / h
             m.apply_scale(sc)
@@ -1281,18 +1437,6 @@ def main():
 
     # 保真评估用「加底座之前」的网格：底座圆盘会污染正面轮廓
     pre_base_mesh = m.copy() if use_fidelity else None
-
-    # 7) ★ 加底座（手办需要平底面才能站稳/支撑）
-    if a.base > 0:
-        print(f"[*] 加底座 (厚度比例 {a.base:.0%}) ...")
-        m, base_desc = add_base_plate(m, thickness_ratio=a.base)
-        print(f"    -> {base_desc}")
-
-    # 8) ★ 抽壳（省树脂/减重量，光固化打印标准做法）
-    if a.hollow > 0:
-        print(f"[*] 抽壳 (壁厚比例 {a.hollow:.0%}) ...")
-        m, hollow_desc = hollow_mesh(m, wall_thickness_ratio=a.hollow)
-        print(f"    -> {hollow_desc}")
 
     # 8.5) ★ 参考图保真评估（用加底座之前的网格）
     #     这是原来完全缺失的「评估环节」：坏模型过去一路绿灯导出。
@@ -1329,7 +1473,7 @@ def main():
         }
         fidelity_report = _fidelity.build_report(pre_base_mesh, ref_mask, ref_info,
                                                   extra=report_extra)
-        report_path = a.fidelity_report or os.path.join(outdir, f"{base}_fidelity.json")
+        report_path = os.path.join(outdir, f"{base}_fidelity.json")
         _fidelity.save_report(fidelity_report, report_path)
         print(f"\n[*] ===== 轮廓保真报告 =====")
         print(f"    参考图 IoU: {fidelity_report['iou_as_imported']:.4f} (导入态) "
@@ -1378,7 +1522,7 @@ def main():
     #      否则又会出现「报告说的是内存副本、成品是另一个东西」的 R27 类缺陷。
     geometry_cleanup = None
     if a.drop_floating_parts:
-        m, geometry_cleanup = drop_floating_parts(m)
+        m, geometry_cleanup = drop_floating_parts(m, keep_parts_ratio=a.keep_parts_ratio)
         print(f"[*] 连通块清理: 采用={geometry_cleanup['accepted']}  "
               f"{geometry_cleanup['connected_parts_before']} -> "
               f"{geometry_cleanup['connected_parts_after']} 块，"
@@ -1386,6 +1530,21 @@ def main():
               f"{geometry_cleanup['removed_faces']} 面 "
               f"({geometry_cleanup['removed_volume_mm3']} mm³)")
         print(f"    -> {geometry_cleanup['reason']}")
+
+    # Construct the base and drained shell after repair/smoothing; later mesh repair
+    # could otherwise close a drilled passage or change the measured thickness.
+    # 7) ★ 加底座（手办需要平底面才能站稳/支撑）
+    emit_progress(70, "手板增强（底座/抽壳）")
+    if a.base > 0:
+        print(f"[*] 加底座 (厚度比例 {a.base:.0%}) ...")
+        m, base_desc = add_base_plate(m, thickness_ratio=a.base)
+        print(f"    -> {base_desc}")
+
+    # 8) ★ 抽壳（省树脂/减重量，光固化打印标准做法）
+    if a.hollow > 0:
+        print(f"[*] 抽壳 (壁厚比例 {a.hollow:.0%}) ...")
+        m, hollow_desc = hollow_mesh(m, wall_thickness_ratio=a.hollow)
+        print(f"    -> {hollow_desc}")
 
     # 8.7) 最终导出网格的独立评估（含底座、含水密化结果）
     if use_fidelity:
@@ -1432,6 +1591,7 @@ def main():
     if a.unit != "mm":
         print(f"[!] --unit {a.unit} 仅作兼容保留；几何已按 mm 归一，导出不做二次缩放")
 
+    emit_progress(88, "导出与文件级复验")
     ok, fail, outputs = [], [], []
     file_verification = None
     # R57：格式白名单与「安全写盘」分离。所有格式统一走 staging → 原子替换，
@@ -1442,7 +1602,7 @@ def main():
         out = os.path.join(outdir, f"{base}.{fmt}")
         # ★ 绝不允许导出结果覆盖输入文件：默认 --to 含 glb、默认输出目录就是
         #   输入所在目录，旧实现会直接把重建结果替换成后处理结果且无法恢复。
-        if os.path.normcase(os.path.abspath(out)) == input_abs:
+        if os.path.normcase(str(destination / os.path.basename(out))) == input_abs:
             print(f"[!] {fmt.upper()} 输出路径与输入文件相同，跳过以防覆盖: {out}")
             fail.append((fmt, "输出路径与输入文件相同，已跳过"))
             continue
@@ -1452,9 +1612,12 @@ def main():
         try:
             # R57：导出先落 staging，成功回读复验后再一次性原子替换；
             # 失败时既有成品保持原样、临时文件全部清理。
-            fv = export_mesh_atomic(m, out, fmt, verify_mesh=m)
+            # This directory is private to this run; retain a rejected sample for diagnosis.
+            fv = export_mesh_atomic(m, out, fmt, verify_mesh=m, keep_rejected=True)
             if fmt == "stl":
-                file_verification = fv  # R27：导出后立即回读磁盘文件复核
+                file_verification = fv
+                if fv is not None:
+                    fv["stl"] = str(destination / os.path.basename(out))
             suffix = ""
             if fmt == "obj":
                 mtl = os.path.splitext(out)[0] + ".mtl"
@@ -1463,7 +1626,7 @@ def main():
             elif fmt == "3mf":
                 suffix = " (单位 millimeter)"
             sz = os.path.getsize(out) / 1e6
-            print(f"[✓] {fmt.upper():5s} -> {out}  ({sz:.2f} MB){suffix}")
+            print(f"[*] 已暂存 {fmt.upper():5s} ({sz:.2f} MB){suffix}")
             ok.append(fmt)
             outputs.append(out)
         except Exception as e:
@@ -1493,37 +1656,40 @@ def main():
             for warning in (fv.get("warnings")
                             or fv["metrics"].get("warnings") or []):
                 print(f"[!] {warning}")
+        emit_progress(96, "同步复验报告")
         if use_fidelity and fidelity_report is not None:
             fidelity_report["file_verification"] = fv
             fidelity_report["verdict"] = apply_file_verification(
                 fidelity_report.get("verdict"), fv)
             _fidelity.save_report(fidelity_report, report_path)
             print(f"[*] 报告已同步文件级复验: {report_path}")
-        if fv.get("pass") is False:
+        if fv.get("pass") is not True:
             reason = fv.get("error") or "文件级复验失败: " + ", ".join(
                 k for k, v in (fv.get("checks") or {}).items() if not v)
-            print(f"[✗] {reason}（成品已写出，但验收结论为 FAIL）")
+            print(f"[✗] {reason}（本次产物未发布）")
             fail.append(("stl-file-verify", reason))
 
+    if fidelity_report and not fidelity_report["verdict"]["pass"]:
+        verdict = fidelity_report["verdict"]
+        unmet = [key for key in verdict["required_checks"] if not verdict["checks"].get(key)]
+        fail.append(("final-verdict", ", ".join(unmet) or "文件复验失败"))
+        if a.allow_low_fidelity:
+            print("[!] 强制导出的待复核样品保存在本次失败诊断目录")
     if fail:
-        print("\n[!] 部分格式失败:")
+        print("\n[!] 验收或导出失败:")
         for f, msg in fail:
             print(f"      {f}: {msg}")
 
-    # 失败时同样留 manifest，便于复盘「哪一步没产出文件」。
-    try:
-        manifest_path = write_manifest(outdir, base, a, started, outputs,
-                                       fidelity_report, ref_image,
-                                       file_verification)
-        print(f"[*] 运行清单: {manifest_path}")
-    except Exception as exc:  # noqa: BLE001 - 清单写入失败不应让成品导出失败
-        print(f"[!] 运行清单写入失败（不影响成品）: {type(exc).__name__}: {exc}")
-
-    print(f"[*] 成功导出格式: {ok or '无'}  失败: {[f for f, _ in fail] or '无'}")
-    print(f"\n[✓] 完成，输出目录: {outdir}")
-    # 有任一格式失败就返回非零，CI / control_server 才能据此判定任务失败。
+    write_manifest(outdir, base, a, started, outputs, fidelity_report, ref_image,
+                   file_verification, published_dir=destination)
+    if not fail:
+        emit_progress(100, "完成")
     return 1 if fail else 0
 
 
 if __name__ == "__main__":
+    # Redirected Windows streams may use GBK even when paths and status text are Unicode.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     sys.exit(main() or 0)

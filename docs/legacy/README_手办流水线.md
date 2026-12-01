@@ -1,5 +1,16 @@
 # 本地二次元手办生成流水线 · 使用说明
 
+> ⚠️ **本文已归档（2026-11-29），当前文档以仓库根目录 `README.md` 为准。** 本文件保留了大量仍有参考价值的实测数据（第六节性能、第七节输入图要求、七之四修图、七之六 Meshy），但以下内容**已过时**，读的时候请自行换算：
+>
+> | 本文说法 | 现状 |
+> |---|---|
+> | 目录在 `I:\AI\`，双击 `I:\AI\启动_手办流水线.bat` | 项目已迁至 `E:\Figure AI\`，入口是 `一键启动.bat` 或 `Figure AI.exe` |
+> | 目录树里的 `pipeline_figure.py` / `make_print_ready.py` / `test_3d_enhanced.py` / `test_hunyuan3d.py` / `workflow_pony_api.json` | 全部已删除，功能并入 `fig.py` |
+> | `--solidify` 默认开；Meshy 模型自动加 `--solidify --pitch 0.002` | 现在默认**不**体素化；水密由 `convert_3d.py` 的 Blender 拓扑修复完成，带尺寸/IoU 回退保护 |
+> | `--scale 140` | 已被 `--model-height 150`（按成品毫米高度）取代 |
+> | 七之二 "不要默认开 RemeshMesh" 与 8.3 "新管线改走 RemeshMesh" | 前者是 2026-11 实测修正后的结论，后者是历史方案；以七之二为准 |
+> | Hunyuan3D 装到 custom_nodes | ComfyUI 0.43 原生支持，不需要装任何节点 |
+
 本机配置：i9-13900K / 64GB 内存 / RTX 4090 24GB / I盘大空间
 全部组件跑在本地，**没有任何云端审核**，输出内容不受平台限制。
 
@@ -576,7 +587,7 @@ python fig.py edit_image "输入.png" "把背景换成浅蓝渐变" --method ai
 ## 七之六、Meshy 云端 3D（一键切换，本地 / 云 / 自动）
 ### 🔑 填写 / 更换 API key（启动器内）
 「全自动生成手办」卡片里 Meshy 余额那一行有 **「🔑 填写/更换 API Key」** 按钮：
-- 粘贴 Meshy 控制台生成的 key → **保存并测试**（写进 `E:\AI\meshy_config.json`，页面只显示 `msy_xx…xxxx`，不回显明文）；
+- 粘贴 Meshy 控制台生成的 key → **保存并测试**（写进 `E:\Figure AI\meshy_config.json`，页面只显示 `msy_xx…xxxx`，不回显明文）；
 - 支持 **测试连接**（查余额）、**清除 Key**；换新号时直接粘新 key 保存即可；
 - 页面余额显示同步刷新；环境变量 `MESHY_API_KEY` 仍可覆盖文件里的 key。
 
@@ -596,7 +607,7 @@ python fig.py edit_image "输入.png" "把背景换成浅蓝渐变" --method ai
 | `POST /image-to-image` | **已接入** `generate_multi_view=true`，自动生成 front/side/back 参考 |
 | `POST /remesh` / `repair-printability` / `analyze-printability` | 重网格、打印修复，可后续按需接 |
 
-**配置**：`E:\AI\meshy_config.json`（已加入 `.gitignore`，不会被 git 提交）：
+**配置**：`E:\Figure AI\meshy_config.json`（已加入 `.gitignore`，不会被 git 提交）：
 
 ```json
 { "api_key": "msy_...", "ai_model": "meshy-7.1", "geometry_resolution": "standard",
@@ -645,7 +656,7 @@ python fig.py image_print 图.png --engine meshy-mv \
 - mesh-only 默认 remesh 输出 **30,879 面 / 2.0MB**；`--meshy-poly 300000` 输出 **309,699 面 / 9.7MB**；
 - Meshy 网格**非水密**，`fig.py print` 对 Meshy 模型会自动加 `--solidify --pitch 0.002`，
   实测输出 148 万面、水密通过、STL 约 74MB（150mm 成品）；
-- 结果文件保留在 `E:\AI\ComfyUI\output\fig_meshy_*`，预览图 `*_preview.png`。
+- 结果文件保留在 `E:\Figure AI\ComfyUI\output\fig_meshy_*`，预览图 `*_preview.png`。
 
 **限制（照实写）**：
 1. Meshy 云端只保留结果 **3 天**，下载 URL 是带签名的临时链接 → 必须下载后存本地（已自动下载）。
@@ -687,7 +698,7 @@ python fig.py multiview 主图.jpg --views right --refs out/front.png out/front_
     python fig.py mv3d 主图.png --stage render --glb 粗模.glb --views front back left right
     ```
     依赖：本机已装 **Blender 5.2**（脚本自动找 `C:\Program Files\Blender Foundation\*\blender.exe`，
-    也可在 `meshy_config.json` 里配 `blender_exe`）。渲染脚本：`E:\AI\render_views.py`。
+    也可在 `meshy_config.json` 里配 `blender_exe`）。渲染脚本：`E:\Figure AI\render_views.py`。
     ⚠️ 输入必须是**有立体感的图**（手办渲染/实拍）：如果是"平面立牌照片/插画"，3D 重建会得到一张薄片，
     脚本会打印"粗模非常扁"的警告——先用「图生图」把立牌照转成手办渲染图，再走 3D 定格。
   - **🖼️ 纯 AI 重绘**：Qwen 直接"想象"其它角度。快，但复杂姿势/道具（如泳圈）可能被改掉，只适合简单姿态。

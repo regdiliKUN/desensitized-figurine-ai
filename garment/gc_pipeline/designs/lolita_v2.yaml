@@ -1,0 +1,62 @@
+# 洛丽塔 v2：里外两层
+#   内层 under：只有裙子，较长，两层荷叶 —— 从外层裙摆下露出来
+#   外层 dress：上衣 + 泡泡袖 + 腰带 + 较短的单层钟形抽褶裙
+# design: 为两层共用的基础参数；lolita.layers 由内到外，每层在其上再覆盖。
+design:
+  meta:
+    upper: FittedShirt
+    wb: FittedWB
+    bottom: Skirt2
+  shirt:
+    length: 1.0
+  collar:
+    f_collar: CircleNeckHalf
+    b_collar: CircleNeckHalf
+    width: 0.1
+    fc_depth: 0.5
+  sleeve:
+    sleeveless: false
+    armhole_shape: ArmholeCurve
+    length: 0.28
+    connecting_width: 0.3
+    end_width: 1.8
+    connect_ruffle: 1.6
+    sleeve_angle: 10
+    cuff:
+      type: CuffBand
+      cuff_len: 0.06
+      top_ruffle: 1.8
+  waistband:
+    waist: 1.0
+    width: 0.25
+lolita:
+  petticoat:
+    fullness: 0.8           # 按最内层第一层裙布计算
+    bell_power: 2.2
+  layers:
+    - name: under
+      design:
+        meta: {upper: null, wb: FittedWB, bottom: SkirtLevels}   # 必须有腰带：没有腰带裙顶不收拢，整条裙会掉下去
+        levels-skirt:
+          base: Skirt2
+          level: Skirt2
+          num_levels: 2
+          level_ruffle: 1.5
+          length: 0.5
+          rise: 1
+          base_length_frac: 0.55
+        skirt:
+          ruffle: 3.3
+          length: 0.5
+    - name: dress
+      design:
+        skirt:
+          ruffle: 3.8       # 外层布更多，盖得住内层钟形
+          length: 0.36
+  # 程序化花边（不解算）。尺寸为解算尺度厘米（素体 1.65m；1/7 打印时 1cm≈1.4mm）
+  lace:
+    - {layer: under, edge: hem,    width_cm: 4.0, scallop_cm: 3.5}
+    - {layer: dress, edge: hem,    width_cm: 3.0, scallop_cm: 3.0}
+    - {layer: dress, edge: sleeve, width_cm: 2.0, scallop_cm: 2.0, flare: 0.4, hole_cm: 0.35}
+  # 出件：素体+各层+花边 → 单一实体 STL（mm，Z 向上）。height_mm 不写则恢复素体原始尺寸
+  export: {wall_mm: 1.0, lace_wall_mm: 0.8, fill_cm: 1.2, target_faces: 600000}

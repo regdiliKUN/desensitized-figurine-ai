@@ -1,0 +1,102 @@
+{
+  "platform": "Windows x86-64",
+  "repositories": [
+    {
+      "path": "ComfyUI",
+      "url": "https://github.com/comfyanonymous/ComfyUI.git",
+      "commit": "384577510969e0ed59506f8eb5fcf6e6df15a3d1",
+      "patch": "deployment/ComfyUI_mesh_postprocess.patch",
+      "patch_sha256": "09db997d7b95f6455592389a6463f278e10d1d1c6094476f78bd2193c36702c4"
+    },
+    {
+      "path": "ComfyUI/custom_nodes/comfyui_controlnet_aux",
+      "url": "https://github.com/Fannovel16/comfyui_controlnet_aux.git",
+      "commit": "c2655d2970d810d8a3d71deed204cdf416b66132"
+    },
+    {
+      "path": "ComfyUI/custom_nodes/ComfyUI-Manager",
+      "url": "https://github.com/ltdrdata/ComfyUI-Manager.git",
+      "commit": "4c50a2bc8b9e684d8a85930567957470b952bebe"
+    },
+    {
+      "path": "garment/third_party/GarmentCode",
+      "url": "https://github.com/maria-korosteleva/GarmentCode.git",
+      "commit": "d449629979028123a5c4dc9e732a2ec19b7fce31",
+      "patch": "garment/patches/GarmentCode_local.patch",
+      "patch_sha256": "b7c1163d81b0a08a36399c66f50963199a6552c661f770d97a1f8737966152d9"
+    },
+    {
+      "path": "garment/third_party/NvidiaWarp-GarmentCode",
+      "url": "https://github.com/maria-korosteleva/NvidiaWarp-GarmentCode.git",
+      "commit": "63baf6855efdd89b2834b74640f84b3bb0d86b50",
+      "patch": "garment/patches/NvidiaWarp_build_dll.patch",
+      "patch_sha256": "718e78973db1af4c0d506deb36f66825ac3d9d13fffc941a0dc2567e3267e321"
+    }
+  ],
+  "runtimes": {
+    "comfy": {
+      "python": "3.12.3",
+      "constraints": "deployment/comfy-constraints.txt"
+    },
+    "print": {
+      "python": "3.12.3",
+      "constraints": "deployment/print-constraints.txt"
+    },
+    "garment": {
+      "python": "3.9.12",
+      "constraints": "deployment/garment-constraints.txt"
+    }
+  },
+  "comfy_models": [
+    {
+      "path": "checkpoints/flux1-dev-fp8.safetensors",
+      "bytes": 17246524772,
+      "sha256": "8e91b68084b53a7fc44ed2a3756d821e355ac1a7b6fe29be760c1db532f3d88a"
+    },
+    {
+      "path": "checkpoints/hunyuan_3d_v2.1.safetensors",
+      "bytes": 7365943290,
+      "sha256": "5f21e98a6cb99b13b5e224abaee33929570fff7af2b6a0060001559a04ba9d72"
+    },
+    {
+      "path": "checkpoints/ponyDiffusionV6XL_v6StartWithThisOne.safetensors",
+      "bytes": 6938041050,
+      "sha256": "67ab2fd8ec439a89b3fedb15cc65f54336af163c7eb5e4f2acc98f090a29b0b3"
+    },
+    {
+      "path": "controlnet/xinsir_controlnet_canny_sdxl.safetensors",
+      "bytes": 2502139104,
+      "sha256": "bf47cd757ceaf2572c53321329ef819ea38c09a6e3783588387913cd94dff47c"
+    },
+    {
+      "path": "controlnet/xinsir_controlnet_openpose_sdxl.safetensors",
+      "bytes": 2502139104,
+      "sha256": "b8524e557a7df60d081f5d4a0eb109967d107df217943bf88c2d99b9ebcc06c5"
+    },
+    {
+      "path": "diffusion_models/qwen_image_edit_2509_fp8_e4m3fn.safetensors",
+      "bytes": 20430698424,
+      "sha256": "318568f61951ab9da21100c7b896e3c1da67f0d2efad6421545e022cfaa2b2b4"
+    },
+    {
+      "path": "text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+      "bytes": 9384670680,
+      "sha256": "cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4"
+    },
+    {
+      "path": "vae/qwen_image_vae.safetensors",
+      "bytes": 253806246,
+      "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f"
+    },
+    {
+      "path": "vae/sdxl_vae.safetensors",
+      "bytes": 334641162,
+      "sha256": "235745af8d86bf4a4c1b5b4f529868b37019a10f7c0b2e79ad0abca3a22bc6e1"
+    }
+  ],
+  "rembg": {
+    "name": "isnet-anime.onnx",
+    "bytes": 176069933,
+    "sha256": "f15622d853e8260172812b657053460e20806f04b9e05147d49af7bed31a6e99"
+  }
+}

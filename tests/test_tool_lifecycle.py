@@ -36,37 +36,22 @@ class TestCleanup(unittest.TestCase):
     def tearDown(self):
         fig._CLEANUP_DONE = False
 
-    def test_external_free_is_one_shot_and_skipped_when_queue_busy(self):
+    def test_external_cleanup_does_not_touch_comfy(self):
         with mock.patch.object(fig, "_OWNED_COMFY_PROC", None), \
-             mock.patch.object(fig, "_CLEANUP_DONE", False), \
-             mock.patch.object(fig, "_comfyui_queue_idle", return_value=True), \
-             mock.patch.object(fig.urllib.request, "urlopen", return_value=_Resp()), \
-             mock.patch.object(fig, "_release_comfyui_memory") as free:
+             mock.patch.object(fig.urllib.request, "urlopen") as network:
             fig._cleanup_comfyui_on_exit()
-            fig._cleanup_comfyui_on_exit()
-        free.assert_called_once()
+        network.assert_not_called()
 
-    def test_external_free_not_called_while_other_job_runs(self):
-        with mock.patch.object(fig, "_OWNED_COMFY_PROC", None), \
-             mock.patch.object(fig, "_CLEANUP_DONE", False), \
-             mock.patch.object(fig, "_comfyui_queue_idle", return_value=False), \
-             mock.patch.object(fig.urllib.request, "urlopen", return_value=_Resp()), \
-             mock.patch.object(fig, "_release_comfyui_memory") as free:
-            fig._cleanup_comfyui_on_exit()
-        free.assert_not_called()
-
-    def test_owned_process_is_killed_with_tree_on_windows(self):
+    def test_only_the_owned_listener_can_be_stopped_when_queue_is_idle(self):
         proc = mock.Mock()
-        proc.poll.return_value = None
-        proc.pid = 4321
+        listener = mock.Mock()
         with mock.patch.object(fig, "_OWNED_COMFY_PROC", proc), \
-             mock.patch.object(fig.os, "name", "nt"), \
-             mock.patch.object(fig.subprocess, "run") as run:
-            run.return_value.returncode = 0
+             mock.patch("local_runtime.owned_comfy_listener", return_value=listener), \
+             mock.patch.object(fig, "_comfyui_queue_idle", side_effect=[False, True]):
             fig._stop_owned_comfyui()
-        run.assert_called_once()
-        self.assertIn("/T", run.call_args.args[0])
-        self.assertIn("/F", run.call_args.args[0])
+            listener.terminate.assert_not_called()
+            fig._stop_owned_comfyui()
+        listener.terminate.assert_called_once()
 
     def test_queue_idle_returns_false_on_network_error(self):
         with mock.patch.object(fig.urllib.request, "urlopen", side_effect=OSError("offline")):

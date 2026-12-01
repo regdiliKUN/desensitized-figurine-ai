@@ -1,0 +1,43 @@
+# 洛丽塔 v1：泡泡袖 + 钟形撑裙 + 两层荷叶分段裙
+design:
+  meta:
+    upper: FittedShirt
+    wb: FittedWB
+    bottom: SkirtLevels
+  shirt:
+    length: 1.0
+  collar:
+    f_collar: CircleNeckHalf
+    b_collar: CircleNeckHalf
+    width: 0.1
+    fc_depth: 0.5
+  sleeve:
+    sleeveless: false
+    armhole_shape: ArmholeCurve
+    length: 0.28            # 短袖
+    connecting_width: 0.3
+    end_width: 1.8          # 袖身放宽
+    connect_ruffle: 1.6     # 袖山抽褶 → 肩部鼓起
+    sleeve_angle: 10
+    cuff:
+      type: CuffBand        # 袖口收进窄袖带 → 下端鼓起
+      cuff_len: 0.06
+      top_ruffle: 1.8
+  waistband:
+    waist: 1.0
+    width: 0.25
+  levels-skirt:
+    base: Skirt2
+    level: Skirt2
+    num_levels: 2
+    level_ruffle: 1.5
+    length: 0.42
+    rise: 1
+    base_length_frac: 0.5
+  skirt:
+    ruffle: 3.3             # 洛丽塔裙身为腰围约 3 倍的抽褶矩形（决定钟形能撑多大）
+    length: 0.42
+lolita:
+  petticoat:
+    fullness: 0.8           # 撑裙最大半径 = 0.8 × 第一层裙布可包住的半径
+    bell_power: 2.2

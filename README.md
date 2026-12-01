@@ -1,19 +1,23 @@
-# 脱敏手办 AI 工作流 · Desensitized Figurine AI Workflow
+# Figure AI · 手办 AI 工作台
 
-本地二次元手办生成 + **脱敏过审**工作流。一句话中文描述 → 本地大脑写提示词 → 出图 → 图生 3D → 可切片的水密模型；并内置一条「脱敏过审」分支：敏感原图 → 自动脱敏 → 过 Meshy 等建模 AI 审核 → 生成手办模型 → 还原回敏感样子。
+已有环境的版本清单、离线恢复与权重校验见[环境复现](docs/环境复现.md)。
 
-> 全部组件跑在本地，**不依赖任何云端审核**，输出内容不受平台限制。
+
+用中文描述或参考图生成手办图，重建三维模型，再按尺寸导出 OBJ、STL、3MF 或 PLY。控制中心还提供修图、扩图、参考图遮挡、纹理投影和服装解算。
+
+默认的 Hunyuan3D 路径使用本机模型。选择 Meshy 会将参考图发送到云端并消耗账户积分；“自动”引擎在本地重建失败时可能转入 Meshy。首次安装软件和模型需要联网。
 
 ---
 
 ## 一、特性
 
-- **全本地部署**：ComfyUI（Pony / Flux 出图）+ Hunyuan3D（图生 3D）+ Ollama（文本大脑），离线运行
-- **一键启动器**：运行 `手办AI.exe` 或 `一键启动.bat`，启动 ComfyUI 和本地控制中心
+- **本地生成路径**：ComfyUI（Pony / Flux 出图）+ Hunyuan3D（图生 3D）+ Ollama（文本大脑），离线运行
+- **一键启动器**：运行 `一键启动.bat`，启动 ComfyUI 和本地控制中心
 - **图生图 img2img**：参考图 + 提示词重绘，强度可调（`--strength`）
 - **手板制作增强**：自动扶正、加底座、抽壳、水密/尺寸/朝向诊断
-- **脱敏过审工作流**：肤色检测 → 区域分级遮挡 → 输出可过审版本；配套 `restore` 把去敏化模型还原成敏感样子
-- **控制中心**：通过本地服务操作出图、图生图、图生 3D、打印转换、打开文件夹和环境自检；脱敏和还原按钮尚未接入
+- **参考图处理**：按肤色和位置生成遮挡图；`restore` 可用参考图向模型投影纹理
+- **姿势捕捉**：参考图上传 AnimChar 云端识别姿势（Mixamo 骨架，每张约 1 积分，Key 存 `animchar_config.json`），本地 Blender 自动绑定并套用到角色模型（`pose_capture.py` / `pose_apply_blender.py`）；OBJ 输入另出顶点顺序不变的 `*_ZBrush.obj`，供 ZBrush 转置大师 TPose > SubT 套回高模
+- **控制中心**：通过本地服务操作出图、图生图、图生 3D、打印转换、打开文件夹、环境自检、参考图遮挡和纹理投影
 
 ---
 
@@ -34,21 +38,23 @@
 ## 三、目录结构（本仓库）
 
 ```
-E:\AI\
+E:\Figure AI\
+├── Figure AI.exe           ← 桌面程序（原生窗口，本机构建，不入库）
+├── desktop_app.py          ← 桌面程序源码（pywebview + WebView2）
+├── build_exe.bat           ← 构建 Figure AI.exe
 ├── control_server.py       ← 本机控制服务（执行任务、文件选择、实时日志）
-├── 启动器.html             ← 控制中心（浏览器界面）
-├── 项目简报.html           ← 完整功能与设计记录
+├── 启动器.html             ← 控制中心界面（总览页 + 各功能页，在桌面窗口中显示）
+├── docs/                    ← 环境复现、补全指南、STL 精度报告等；legacy/ 存放已归档的旧文档
 ├── fig.py                  ← ★★ 统一入口（出图/图生3D/转换/脱敏/还原/自检）
 ├── convert_3d.py           ← GLB → OBJ/STL/3MF/PLY + 水密化 + 手板增强
-├── launcher_exe.py         ← 一键启动器源码（PyInstaller 构建用）
-├── 手办AI启动器.ico        ← EXE、快捷方式和控制中心共用图标
+├── FigureAI.ico            ← 程序图标
 ├── 一键启动.bat            ← 启动 ComfyUI 和控制中心
 ├── 启动ComfyUI.bat         ← 单独启动 ComfyUI 服务的 bat
 ├── .gitignore              ← 排除 ComfyUI/、模型、EXE、venv 等
 └── README.md               ← 本文件
 ```
 
-> `ComfyUI/` 由本地部署提供，`手办AI.exe` 可按第六节构建。
+> `ComfyUI/` 目录（模型及 venv）和 `Figure AI.exe`（本机打包的桌面程序）已被 `.gitignore` 排除，不包含在本仓库中。
 
 ---
 
@@ -60,7 +66,7 @@ E:\AI\
 python fig.py auto "银发红眼的少女，穿泳装，站在沙滩上"
 ```
 
-一句话中文 → Ollama 翻译提示词 → ComfyUI 出图 → 背景检测 → Hunyuan3D 图生 3D → 平坦化 → 导出 GLB。
+一句话中文 → Ollama 编写提示词 → ComfyUI 出图 → 背景检测 → Hunyuan3D 重建 → 导出 GLB 及所选打印格式。
 
 ### 4.2 单步操作
 
@@ -69,25 +75,25 @@ python fig.py auto "银发红眼的少女，穿泳装，站在沙滩上"
 | `img` | 仅出图（txt2img） | `fig.py img "1girl, red eyes, swimsuit" --model pony` |
 | `i2i` | 图生图（img2img） | `fig.py i2i "参考图.png" "1girl, swimsuit, beach" --strength 0.7` |
 | `model` | 仅图生 3D | `fig.py model "output/img_001.png"` |
-| `print` | GLB → 打印格式 | `fig.py print "model.glb" --height 100 --base 0.03 --hollow 0.4` |
+| `print` | GLB → 打印格式 | `fig.py print "model.glb" --model-height 100 --base 0.03 --strict-watertight` |
 | `desensitize` | 图像脱敏过审 | `fig.py desensitize "敏感图.png" --strength auto` |
 | `restore` | 还原脱敏模型 | `fig.py restore "model.glb" --original "原图.png"` |
-| `check` | 环境自检 | `fig.py check` |
-| `serve` | 启动交互模式 | `fig.py serve` |
+| `doctor` | 环境自检 | `fig.py doctor` |
+| `serve` | 启动 ComfyUI | `fig.py serve` |
 
 ### 4.3 img2img 强度指南
 
 | `--strength` | 效果 |
 |--------------|------|
 | `1.0` | 完全重画（几乎不保留原图） |
-| `0.7` | 大幅修改但保留构图（**默认推荐**） |
+| `0.7` | 大幅修改但保留构图 |
 | `0.5` | 适度修改，保留大部分细节 |
-| `0.3` | 轻微调整（换颜色/小细节） |
+| `0.3` | 轻微调整（默认值） |
 
-### 4.4 脱敏过审工作流
+### 4.4 参考图遮挡与纹理投影
 
 ```
-敏感原图 ──fig.py desensitize──→ 脱敏版（可过 Meshy 审核）
+敏感原图 ──fig.py desensitize──→ 遮挡后的参考图
                                       │
                                       ▼
                               Meshy / 建模 AI 生成 3D 模型
@@ -110,13 +116,13 @@ python fig.py auto "银发红眼的少女，穿泳装，站在沙滩上"
 
 | 功能 | 参数 | 说明 |
 |------|------|------|
-| 自动扶正 | `--orient`（默认开） | 检测模型最长轴，旋转对齐到 Z 轴竖立 |
+| 自动扶正 | `--no-orient` 可关闭 | 检测模型最长轴，旋转对齐到 Z 轴竖立 |
 | 加底座 | `--base 0.03`（默认开） | 底部生成圆柱底座，厚度比例可调 |
-| 抽壳 | `--hollow 0.4`（默认开） | 向内偏移生成内壳 + 翻转法线 + 底部开孔 |
-| 诊断 | `--diagnose`（默认开） | 水密/尺寸/朝向/底面/锐边诊断报告 |
+| 抽壳 | `--hollow 0.03`（默认实心） | 壁厚按模型包围盒对角线的比例设置，示例为 3% |
+| 诊断 | `--no-diagnose` 可关闭 | 水密/尺寸/朝向/底面/锐边诊断报告 |
 
 ```bash
-python fig.py print "model.glb" --height 100 --base 0.03 --hollow 0.4
+python fig.py print "model.glb" --model-height 100 --base 0.03 --strict-watertight
 ```
 
 ---
@@ -125,21 +131,11 @@ python fig.py print "model.glb" --height 100 --base 0.03 --hollow 0.4
 
 ### 使用方式
 
-双击项目目录里的 `手办AI.exe` 或桌面「手办AI」快捷方式，启动本地控制中心和 ComfyUI。控制中心在浏览器中打开。也可以双击项目目录里的 `一键启动.bat`。控制中心的去敏感化、还原 3D 按钮尚未接入。
+双击 `Figure AI.exe`（或 `一键启动.bat`）在独立窗口中打开控制中心并启动 ComfyUI。界面左侧是功能导航，首页是功能总览；切换页面不会丢失已填写的内容，任务在后台进程中运行，切页或关闭窗口都不会中断。作品库或结果预览里的图片可以一键「送去」图生图、修图、多视图或生成 STL。修改 `desktop_app.py` 后运行 `build_exe.bat` 重新打包（需要装有 pywebview 与 pyinstaller 的 Python）。`打开扩图补全.bat` 可直接打开扩图页。三个入口共用同一个控制服务、任务记录和运行锁；控制服务意外退出后，重新打开即可查看仍在运行的任务。浏览器须通过启动器生成的本机 HTTP 地址连接。
 
-出图和图生图目前使用英文提示词；完整一键生成支持中文描述，并依赖本地 Ollama、出图和 3D 模型。打印转换的默认成品目录为 `I:\AI\最终成品`，部署到其他路径时需调整脚本中的路径。
+“释放显存”仅操作本实例启动且队列空闲的 ComfyUI。控制中心重启后会把此前仍在运行的 ComfyUI 当作外部服务，保留其进程。其他程序启动的 Ollama 模型和 llama.cpp 服务由各自程序管理。
 
-### 构建 Windows EXE 和桌面快捷方式
-
-配置好项目内的 `ComfyUI/venv` 后，在仓库根目录的 PowerShell 中运行以下命令。
-
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install pyinstaller
-.\.venv\Scripts\python.exe .\tools\install_windows_launcher.py
-```
-
-脚本会将 `手办AI.exe` 写入仓库根目录，并将当前用户桌面的 `手办AI.lnk` 指向该 EXE。项目可放在任意盘符。移动项目目录后，重新运行脚本即可更新快捷方式。
+控制中心的打印成品优先保存到 `I:\AI\最终成品`，也可通过环境变量 `FIG_FINAL_DIR` 指定目录。单独运行 `fig.py print` 时可用 `--out-dir` 选择成品目录。
 
 ---
 
@@ -148,7 +144,7 @@ py -3.12 -m venv .venv
 ### 7.1 安装 ComfyUI
 
 ```bash
-cd E:\AI
+cd "E:\Figure AI"
 git clone https://github.com/comfyanonymous/ComfyUI
 cd ComfyUI
 python -m venv venv
@@ -173,9 +169,11 @@ ollama pull dolphin-mixtral
 ollama pull qwen3:27b
 ```
 
-### 7.4 安装 Hunyuan3D
+### 7.4 Hunyuan3D 2.1（无需安装）
 
-参照 [Hunny3D](https://github.com/Tencent/Hunyuan3D-2) 官方仓库安装到 `E:\AI\ComfyUI\custom_nodes\` 下。
+ComfyUI 0.43 起**原生内置** Hunyuan3D 2.1 节点（`Hunyuan3Dv2Conditioning` / `VoxelToMesh` / `RemeshMesh` 等），**不要**再往 `custom_nodes/` 装 Hunyuan3D-2 仓库。只需把权重放到 `ComfyUI/models/checkpoints/hunyuan_3d_v2.1.safetensors`（7.37 GB，SHA-256 见 `deployment/environment.json`）。`python fig.py doctor` 会检查这些节点是否存在。
+
+所有权重的完整清单（路径 / 字节数 / SHA-256）见 [deployment/environment.json](deployment/environment.json)；`python fig.py setup --check` 可一键核对缺失与损坏。
 
 ---
 

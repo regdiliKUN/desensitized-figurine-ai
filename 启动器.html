@@ -1,643 +1,1042 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>手办 AI · 控制中心</title>
-<link rel="icon" type="image/x-icon" href="手办AI启动器.ico">
+<title>Figure AI</title>
+<link rel="icon" type="image/x-icon" href="FigureAI.ico">
 <style>
 :root {
-  --bg: #0f1117; --card: #1a1d27; --accent: #7c5cfc; --accent2: #e85d8a;
-  --text: #e8e8e8; --dim: #8b8f9c; --green: #4ade80; --orange: #fb923c;
-  --border: #2a2d3a; --red: #ef4444;
+  --bg: #0c0e13; --surface: #14171f; --surface-2: #1a1e28; --surface-3: #212633;
+  --line: #262b38; --line-2: #323848;
+  --text: #e8eaf0; --dim: #8b91a1; --faint: #5d6374;
+  --accent: #7c5cfc; --accent-soft: rgba(124, 92, 252, .14); --accent2: #e85d8a;
+  --ok: #4ade80; --warn: #fbbf24; --err: #f87171; --info: #60a5fa;
+  /* 兼容旧变量名（completion-panel.html 仍在使用） */
+  --card: var(--surface); --border: var(--line); --green: var(--ok); --orange: #fb923c; --red: var(--err);
+  --radius: 12px; --sidebar: 232px; --dock-h: 46px;
 }
 * { margin: 0; padding: 0; box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+html, body { height: 100%; }
 body {
-  font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
-  background: var(--bg); color: var(--text); font-size: 13px; min-height: 100vh;
+  font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+  background: var(--bg); color: var(--text); font-size: 13px; overflow: hidden;
+  -webkit-font-smoothing: antialiased;
 }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: #2a2f3d; border-radius: 10px; border: 2px solid var(--bg); }
+::-webkit-scrollbar-thumb:hover { background: #3a4152; }
+::-webkit-scrollbar-track { background: transparent; }
+button, input, select, textarea { font-family: inherit; }
+code { background: #0a0b0f; padding: 1px 5px; border-radius: 4px; font-family: Consolas, monospace; font-size: 11px; color: #b9a8ff; }
 
-/* ---------- 顶部栏（固定在顶部，不占滚动区） ---------- */
+/* ================= 外壳布局 ================= */
+.app { display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr); height: 100vh; }
+.sidebar {
+  background: #0f1117; border-right: 1px solid var(--line); display: flex; flex-direction: column;
+  min-height: 0; user-select: none;
+}
+.brand { display: flex; align-items: center; gap: 10px; padding: 16px 16px 14px; cursor: pointer; }
+.brand img { width: 36px; height: 36px; border-radius: 10px; }
+.brand h1 { font-size: 16px; font-weight: 700; letter-spacing: .3px; }
+.brand p { font-size: 10.5px; color: var(--dim); margin-top: 1px; }
+.nav { flex: 1; overflow-y: auto; padding: 4px 10px 10px; }
+.nav-group { font-size: 10.5px; color: var(--faint); letter-spacing: 1px; padding: 14px 8px 6px; }
+.nav-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; margin: 1px 0;
+  border-radius: 8px; color: #b7bccb; text-decoration: none; font-size: 13px; position: relative;
+  transition: background .12s, color .12s;
+}
+.nav-item .ico { width: 20px; text-align: center; font-size: 14px; }
+.nav-item:hover { background: var(--surface-2); color: var(--text); }
+.nav-item.active { background: var(--accent-soft); color: #fff; }
+.nav-item.active::before { content: ''; position: absolute; left: -10px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.nav-item .badge { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); display: none; box-shadow: 0 0 0 0 rgba(124,92,252,.6); animation: pulse 1.6s infinite; }
+.nav-item.busy .badge { display: block; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(124,92,252,.55); } 70% { box-shadow: 0 0 0 7px rgba(124,92,252,0); } 100% { box-shadow: 0 0 0 0 rgba(124,92,252,0); } }
+.side-status { border-top: 1px solid var(--line); padding: 10px 14px 12px; display: grid; gap: 6px; }
+.status-item { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--dim); }
+.status-item strong { margin-left: auto; color: var(--text); font-weight: 600; font-size: 11px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--orange); flex-shrink: 0; transition: background .3s; }
+.dot.ok { background: var(--ok); }
+.dot.err { background: var(--err); }
+
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .topbar {
-  position: sticky; top: 0; z-index: 50;
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 7px 16px; background: rgba(15, 17, 23, .97);
-  border-bottom: 1px solid var(--border); backdrop-filter: blur(8px);
+  display: flex; align-items: center; gap: 10px; padding: 10px 20px; border-bottom: 1px solid var(--line);
+  background: rgba(12, 14, 19, .9); backdrop-filter: blur(8px); min-height: 56px;
 }
-.brand { display: flex; align-items: center; gap: 9px; }
-.logo {
-  width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
-  display: block;
+.icon-btn {
+  width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface);
+  color: var(--dim); cursor: pointer; font-size: 14px; display: inline-flex; align-items: center; justify-content: center;
 }
-.title h1 { font-size: 15px; font-weight: 700; line-height: 1.2; }
-.title p { font-size: 10.5px; color: var(--dim); margin-top: 1px; }
-.nav { display: flex; gap: 5px; flex-wrap: wrap; margin-left: 8px; }
-.nav a {
-  font-size: 11.5px; color: var(--dim); text-decoration: none;
-  border: 1px solid var(--border); padding: 3px 9px; border-radius: 20px;
-  white-space: nowrap; transition: all .15s;
-}
-.nav a:hover { color: #fff; border-color: var(--accent); background: rgba(124,92,252,.12); }
-.statusline { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.status-item { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--dim); }
-.status-item strong { color: var(--text); font-weight: 600; }
-@media(max-width:600px){.statusline{min-width:0;max-width:100%}.service-banner{min-width:0}.service-text{min-width:0}.service-text p{max-width:140px}}
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--orange); transition: all .3s; }
-.dot.ok { background: var(--green); }
-.dot.err { background: var(--red); }
-
-/* 服务状态压缩成小胶囊 */
+.icon-btn:hover:not(:disabled) { color: var(--text); border-color: var(--line-2); background: var(--surface-2); }
+.icon-btn:disabled { opacity: .35; cursor: default; }
+.crumbs { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); min-width: 0; }
+.crumbs a { color: var(--dim); text-decoration: none; }
+.crumbs a:hover { color: var(--text); }
+.crumbs .sep { color: var(--faint); }
+.crumbs .here { color: var(--text); font-weight: 600; white-space: nowrap; }
+.topbar .spacer { flex: 1; }
 .service-banner {
-  display: flex; align-items: center; gap: 7px; padding: 4px 9px;
-  border-radius: 20px; border: 1px solid var(--border); font-size: 11.5px;
-  transition: all .3s; max-width: 100%;
+  display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 10px; border-radius: 20px;
+  border: 1px solid var(--line); font-size: 11.5px; transition: all .3s; max-width: 420px; min-width: 0;
 }
-.service-banner.running { background: rgba(74,222,128,.10); border-color: var(--green); }
-.service-banner.stopped { background: rgba(239,68,68,.10); border-color: var(--red); }
-.service-banner.loading { background: rgba(251,146,60,.10); border-color: var(--orange); }
-.service-icon { font-size: 13px; }
+.service-banner.running { background: rgba(74,222,128,.08); border-color: rgba(74,222,128,.45); }
+.service-banner.stopped { background: rgba(248,113,113,.08); border-color: rgba(248,113,113,.45); }
+.service-banner.loading { background: rgba(251,146,60,.08); border-color: rgba(251,146,60,.45); }
+.service-icon { font-size: 12px; }
+.service-text { min-width: 0; display: flex; align-items: baseline; gap: 6px; }
 .service-text h2 { font-size: 11.5px; margin: 0; font-weight: 600; white-space: nowrap; }
-.service-text p {
-  font-size: 10.5px; margin: 0; color: var(--dim); max-width: 260px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.service-btn {
-  padding: 2px 9px; border-radius: 20px; border: none; font-size: 11px;
-  font-weight: 700; cursor: pointer; font-family: inherit; white-space: nowrap;
-}
-.service-btn.start { background: var(--green); color: #0f1117; }
-.vram-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.vram-tools .btn { margin: 0; }
-.vram-tools label { font-size: 11px; color: var(--dim); display: flex; align-items: center; gap: 3px; cursor: pointer; white-space: nowrap; }
-.service-btn.running { background: transparent; border: 1px solid var(--green); color: var(--green); cursor: default; }
+.service-text p { font-size: 10.5px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.service-btn { padding: 3px 10px; border-radius: 20px; border: none; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap; background: var(--ok); color: #0c0e13; }
 
-/* ---------- 主区：砌体多栏（宽屏自动多列，减少纵向滚动） ---------- */
-.dashboard { columns: 4; column-gap: 12px; padding: 12px 16px 18px; }
-@media (max-width: 2200px) { .dashboard { columns: 3; } }
-@media (max-width: 1250px) { .dashboard { columns: 2; } }
-@media (max-width: 900px) { .dashboard { columns: 1; } }
+.content { flex: 1; overflow-y: auto; min-height: 0; scroll-behavior: auto; }
+.page { padding: 22px 26px 30px; max-width: 1480px; margin: 0 auto; animation: pageIn .18s ease-out; }
+.page[hidden] { display: none; }
+@keyframes pageIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.page-head { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 18px; }
+.page-icon { width: 46px; height: 46px; border-radius: 12px; background: var(--accent-soft); display: flex; align-items: center; justify-content: center; font-size: 22px; flex-shrink: 0; }
+.page-head h2 { font-size: 20px; font-weight: 700; }
+.page-head p { font-size: 12.5px; color: var(--dim); margin-top: 4px; line-height: 1.6; max-width: 820px; }
+.page-head .head-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 
-
-.feature-card {
-  background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-  padding: 12px 14px; margin: 0 0 12px; break-inside: avoid; transition: border-color .2s;
-}
-.feature-card:hover { border-color: rgba(124,92,252,.55); }
-.feature-card h3 { font-size: 14.5px; margin-bottom: 5px; display: flex; align-items: center; gap: 6px; }
-.feature-card h3 .tag {
-  font-size: 10px; font-weight: 400; color: var(--dim);
-  border: 1px solid var(--border); border-radius: 10px; padding: 1px 6px;
-}
-.feature-card p { font-size: 11.5px; color: var(--dim); margin-bottom: 8px; line-height: 1.5; }
-.hint { font-size: 11px; color: var(--dim); line-height: 1.5; margin: 4px 0 6px; }
-.flex-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
-.btn-row { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+/* ================= 面板 / 网格 ================= */
+.cols { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(320px, 1fr); gap: 16px; align-items: start; }
+.cols.even { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.stack { display: grid; gap: 16px; min-width: 0; }
+@media (max-width: 1100px) { .cols, .cols.even { grid-template-columns: minmax(0, 1fr); } }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; min-width: 0; }
+.panel > h3 { font-size: 13.5px; font-weight: 700; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
+.panel > h3 .step { width: 20px; height: 20px; border-radius: 6px; background: var(--accent-soft); color: #b9a8ff; font-size: 11px; display: inline-flex; align-items: center; justify-content: center; }
+.panel > h3 .tag, .tag { font-size: 10px; font-weight: 400; color: var(--dim); border: 1px solid var(--line); border-radius: 10px; padding: 1px 7px; }
+.panel > h3 .right { margin-left: auto; }
+.panel p { font-size: 12px; color: var(--dim); margin-bottom: 8px; line-height: 1.6; }
+.panel.sticky { position: sticky; top: 0; }
+.hint { font-size: 11.5px; color: var(--dim); line-height: 1.6; margin: 4px 0 6px; }
+.flex-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.divider { height: 1px; background: var(--line); margin: 12px 0; }
 
 /* 按钮 */
 .btn {
-  padding: 6px 13px; border-radius: 7px; border: none; font-size: 12px;
-  font-weight: 600; cursor: pointer; transition: all .15s; font-family: inherit;
+  padding: 8px 15px; border-radius: 8px; border: 1px solid transparent; font-size: 12.5px;
+  font-weight: 600; cursor: pointer; transition: all .15s; display: inline-flex; align-items: center; gap: 6px;
 }
+.btn:disabled { opacity: .45; cursor: default; }
 .btn-primary { background: var(--accent); color: white; }
-.btn-primary:hover { background: #6c4ce8; box-shadow: 0 3px 10px rgba(124,92,252,.3); }
+.btn-primary:hover:not(:disabled) { background: #6c4ce8; box-shadow: 0 4px 14px rgba(124,92,252,.35); }
 .btn-pink { background: var(--accent2); color: white; }
-.btn-pink:hover { background: #d44a78; }
-.btn-ghost { background: transparent; border: 1px solid var(--border); color: var(--dim); }
-.btn-ghost:hover { border-color: var(--accent); color: var(--text); }
-.btn-sm { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
+.btn-pink:hover:not(:disabled) { background: #d44a78; }
+.btn-ghost { background: var(--surface-2); border-color: var(--line); color: #c4c8d4; }
+.btn-ghost:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
+.btn-sm { padding: 5px 10px; font-size: 11.5px; border-radius: 7px; }
+.btn-lg { padding: 11px 20px; font-size: 14px; border-radius: 10px; }
+.btn-block { width: 100%; justify-content: center; }
+.link { color: #b9a8ff; cursor: pointer; text-decoration: none; }
+.link:hover { text-decoration: underline; }
 
-/* 输入区 */
-label { font-size: 11.5px; color: var(--dim); }
+/* 输入 */
+label { font-size: 12px; color: var(--dim); }
 .input-box {
-  background: #0a0b0f; border: 1px solid var(--border); border-radius: 7px;
-  padding: 6px 10px; color: var(--text); font-size: 12.5px;
-  font-family: inherit; width: 100%; margin-bottom: 6px;
+  background: #0a0b0f; border: 1px solid var(--line); border-radius: 8px; padding: 8px 11px;
+  color: var(--text); font-size: 13px; width: 100%; margin-bottom: 8px; transition: border-color .15s;
 }
-.input-box:focus { outline: none; border-color: var(--accent); }
-textarea.input-box { min-height: 44px; resize: vertical; }
+.input-box:focus, .param-row input:focus, .param-row select:focus { outline: none; border-color: var(--accent); }
+textarea.input-box { min-height: 64px; resize: vertical; line-height: 1.55; }
 select.input-box { cursor: pointer; }
-
-/* 参数行 */
-.param-row {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
-  gap: 8px; margin-bottom: 8px;
-}
-.param-row label { font-size: 10.5px; display: block; margin-bottom: 2px; }
+.field-label { display: block; margin: 4px 0 5px; }
+.param-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.param-row label { font-size: 11px; display: block; margin-bottom: 4px; }
 .param-row input, .param-row select {
-  background: #0a0b0f; border: 1px solid var(--border); border-radius: 6px;
-  padding: 5px 7px; color: var(--text); font-size: 12px; font-family: inherit; width: 100%;
+  background: #0a0b0f; border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px;
+  color: var(--text); font-size: 12.5px; width: 100%;
 }
-
-/* 快捷标签 */
-.chips { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 8px; }
-.chip {
-  background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-  padding: 3px 10px; font-size: 11px; color: var(--dim); cursor: pointer; transition: all .15s;
-}
+.check { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 12px; color: #c4c8d4; cursor: pointer; }
+input[type=checkbox] { accent-color: var(--accent); width: 14px; height: 14px; }
+input[type=range] { accent-color: var(--accent); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.chip { background: var(--surface-2); border: 1px solid var(--line); border-radius: 14px; padding: 4px 11px; font-size: 11.5px; color: var(--dim); cursor: pointer; transition: all .15s; }
 .chip:hover { border-color: var(--accent); color: var(--text); }
+.callout { background: #141a26; border: 1px solid #2c3a55; border-left: 3px solid var(--info); border-radius: 8px; padding: 9px 12px; font-size: 11.5px; color: #c2cde0; line-height: 1.6; margin: 6px 0 10px; }
+.callout.warn { border-color: #4a3d1f; border-left-color: var(--warn); background: #1b1810; color: #e0d4b3; }
+
+/* 文件选择卡 */
+.picker { display: flex; align-items: center; gap: 12px; background: #0f1218; border: 1px dashed var(--line-2); border-radius: 10px; padding: 10px; margin-bottom: 10px; cursor: pointer; transition: border-color .15s, background .15s; }
+.picker:hover { border-color: var(--accent); background: #12141d; }
+.picker .pthumb { width: 64px; height: 64px; border-radius: 8px; background: #181b24 center/cover no-repeat; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: 22px; color: var(--faint); overflow: hidden; }
+.picker .pthumb img { width: 100%; height: 100%; object-fit: cover; }
+.picker .pinfo { min-width: 0; flex: 1; }
+.picker .pinfo strong { display: block; font-size: 12.5px; margin-bottom: 3px; }
+.picker .pinfo span { display: block; font-size: 11px; color: var(--dim); overflow-wrap: anywhere; line-height: 1.45; }
 
 /* 参考图槽位 */
-.ref-list { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 6px; }
-.ref-chip {
-  display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--dim);
-  background: #0a0b0f; border: 1px solid var(--border); border-radius: 7px; padding: 3px 6px;
-}
-.ref-chip img { width: 34px; height: 34px; object-fit: cover; border-radius: 5px; background: #14161f; flex-shrink: 0; }
+.ref-list { display: flex; flex-direction: column; gap: 5px; margin: 4px 0 8px; }
+.ref-chip { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--dim); background: #0a0b0f; border: 1px solid var(--line); border-radius: 8px; padding: 4px 7px; }
+.ref-chip img { width: 36px; height: 36px; object-fit: cover; border-radius: 6px; background: #14161f; flex-shrink: 0; }
 .ref-chip span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ref-chip button {
-  background: transparent; border: none; color: var(--dim); cursor: pointer;
-  font-size: 15px; line-height: 1; padding: 0 3px;
-}
-.ref-chip button:hover { color: var(--red); }
+.ref-chip button { background: transparent; border: none; color: var(--dim); cursor: pointer; font-size: 16px; line-height: 1; padding: 0 4px; }
+.ref-chip button:hover { color: var(--err); }
 
 /* 涂抹画布 */
-.mask-wrap { position: relative; width: 100%; max-width: 420px; margin: 6px auto 0; touch-action: none; }
+.mask-wrap { position: relative; width: 100%; max-width: 560px; margin: 8px auto 0; touch-action: none; }
 .mask-wrap img { display: none; width: 100%; border-radius: 8px; }
 .mask-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
-.mask-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 11px; }
-.mask-toolbar input[type=range] { width: 92px; vertical-align: middle; }
-.mask-toolbar input[type=color] { width: 30px; height: 22px; border: none; background: none; padding: 0; cursor: pointer; }
+.mask-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 8px; font-size: 11.5px; }
+.mask-toolbar input[type=range] { width: 100px; vertical-align: middle; }
+.mask-toolbar input[type=color] { width: 30px; height: 22px; border: none; background: none; padding: 0; cursor: pointer; vertical-align: middle; }
 
-/* 意图 / 结果 */
-.intent { font-size: 11px; color: var(--dim); margin: 2px 0 6px; line-height: 1.5; }
-.result-img { display: none; max-width: 100%; margin-top: 8px; border-radius: 8px; }
-.result-path { margin-top: 4px; color: #8b8f9c; font-size: 10.5px; overflow-wrap: anywhere; }
-
-/* 修改图片候选方案 */
-.cand-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 4px; }
-.cand-item { background: #141722; border: 1px solid var(--border); border-radius: 7px; padding: 4px; cursor: pointer; }
+/* 结果 */
+.intent { font-size: 11.5px; color: var(--dim); margin: 2px 0 6px; line-height: 1.5; }
+.result-img { display: none; max-width: 100%; margin-top: 10px; border-radius: 10px; cursor: zoom-in; border: 1px solid var(--line); }
+.result-path { margin-top: 5px; color: var(--dim); font-size: 11px; overflow-wrap: anywhere; }
+.result-empty { border: 1px dashed var(--line-2); border-radius: 10px; padding: 26px 12px; text-align: center; color: var(--faint); font-size: 12px; }
+.cand-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
+.cand-item { background: #141722; border: 1px solid var(--line); border-radius: 8px; padding: 4px; cursor: pointer; }
 .cand-item:hover { border-color: var(--accent); }
-.cand-item img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 5px; display: block; background: #0a0b0f; }
-.cand-item span { display: block; font-size: 10px; color: var(--dim); padding-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cand-item img { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 6px; display: block; background: #0a0b0f; }
+.cand-item span { display: block; font-size: 10.5px; color: var(--dim); padding-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 多视图测试图 */
-.mv-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 4px; }
-@media (max-width: 1400px) { .mv-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.mv-slot { background: #141722; border: 1px solid var(--border); border-radius: 9px; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+/* 多视图 */
+.mv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; margin-top: 4px; }
+.mv-slot { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
 .mv-slot.sel { border-color: var(--accent); box-shadow: inset 0 0 0 1px rgba(124,92,252,.4); }
-.mv-head { display: flex; align-items: center; gap: 5px; font-size: 11.5px; }
+.mv-head { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .mv-head input { margin: 0; }
 .mv-name { font-weight: 600; }
-.mv-angle { color: var(--dim); font-size: 10px; margin-left: auto; }
-.mv-thumb { position: relative; width: 100%; aspect-ratio: 3 / 4; background: #0a0b0f; border-radius: 6px; overflow: hidden; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.mv-angle { color: var(--dim); font-size: 10.5px; margin-left: auto; }
+.mv-thumb { position: relative; width: 100%; aspect-ratio: 3 / 4; background: #0a0b0f; border-radius: 7px; overflow: hidden; cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .mv-thumb img { width: 100%; height: 100%; object-fit: cover; display: none; }
-.mv-thumb .mv-empty { font-size: 10.5px; color: var(--dim); }
+.mv-thumb .mv-empty { font-size: 11px; color: var(--faint); }
 .mv-thumb.busy { outline: 2px dashed var(--accent); outline-offset: -2px; }
-.mv-extra { width: 100%; background: #0a0b0f; border: 1px solid var(--border); border-radius: 5px; color: var(--text); font-size: 10.5px; padding: 3px 5px; }
+.mv-extra { width: 100%; background: #0a0b0f; border: 1px solid var(--line); border-radius: 6px; color: var(--text); font-size: 11px; padding: 5px 7px; }
 .mv-extra::placeholder { color: #666; }
 .mv-slot .btn-row { margin: 0; }
-.mv-slot .btn { flex: 1; padding: 3px 4px; font-size: 10.5px; }
+.mv-slot .btn { flex: 1; justify-content: center; padding: 4px; font-size: 11px; }
 
-/* 最近输出画廊 */
-.recent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }
-.thumb {
-  cursor: pointer; background: #0a0b0f; border: 1px solid var(--border);
-  border-radius: 7px; overflow: hidden; transition: border-color .15s;
-}
-.thumb img { width: 100%; height: 70px; object-fit: cover; display: block; background: #14161f; }
-.thumb span { display: block; font-size: 9.5px; color: var(--dim); padding: 2px 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.thumb:hover { border-color: var(--accent); }
-#preview-modal { display: none; position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.85); align-items: center; justify-content: center; padding: 20px; }
-#preview-modal img { max-width: 94vw; max-height: 90vh; border-radius: 10px; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+/* 作品库 */
+.ac-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; font-size: 12.5px; }
+.ac-row { display: flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+.ac-row.ac-cur { border-color: var(--accent); background: var(--accent-soft); }
+.ac-row.ac-empty { opacity: .55; }
+.ac-name { flex: 1; font-family: Consolas, monospace; color: var(--text); }
+.ac-val { font-weight: 600; color: var(--ok); white-space: nowrap; }
+.ac-row.ac-empty .ac-val { color: var(--faint); }
+.ac-del { padding: 2px 8px !important; }
+.ac-sum { color: var(--dim); padding: 2px 2px 0; }
+.recent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.thumb { cursor: pointer; background: #0a0b0f; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; transition: border-color .15s, transform .15s; }
+.thumb img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; background: #14161f; }
+.thumb span { display: block; font-size: 10.5px; color: var(--dim); padding: 5px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thumb:hover { border-color: var(--accent); transform: translateY(-2px); }
+.strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.strip .thumb span { display: none; }
 
-/* 终端 */
-.terminal { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #0a0b0f; }
-.terminal-header {
-  background: var(--card); padding: 5px 10px; border-bottom: 1px solid var(--border);
-  display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--dim);
-}
-.terminal-dot { width: 8px; height: 8px; border-radius: 50%; }
+/* 首页 */
+.hero { position: relative; overflow: hidden; border-radius: 16px; padding: 26px 28px; margin-bottom: 18px; border: 1px solid #2d2650;
+  background: radial-gradient(1200px 300px at 0% 0%, rgba(124,92,252,.28), transparent 60%), radial-gradient(800px 260px at 100% 100%, rgba(232,93,138,.18), transparent 60%), var(--surface); }
+.hero h2 { font-size: 24px; font-weight: 800; letter-spacing: .3px; }
+.hero p { color: #b8bccb; margin-top: 6px; font-size: 13px; line-height: 1.7; max-width: 720px; }
+.hero .btn-row { margin: 16px 0 0; }
+.pipeline { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 22px; }
+@media (max-width: 1100px) { .pipeline { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.pipe-step { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; cursor: pointer; transition: border-color .15s, background .15s; }
+.pipe-step:hover { border-color: var(--accent); background: var(--surface-2); }
+.pipe-step .num { font-size: 10.5px; color: #b9a8ff; font-weight: 700; letter-spacing: 1px; }
+.pipe-step strong { display: block; font-size: 13.5px; margin: 4px 0 3px; }
+.pipe-step span { font-size: 11px; color: var(--dim); line-height: 1.5; display: block; }
+.pipe-step:not(:last-child)::after { content: '›'; position: absolute; right: -9px; top: 50%; transform: translateY(-50%); color: var(--faint); font-size: 18px; z-index: 1; }
+.section-title { font-size: 14px; font-weight: 700; margin: 4px 0 12px; display: flex; align-items: center; gap: 8px; }
+.section-title .sub { font-size: 11.5px; color: var(--dim); font-weight: 400; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.tile { display: flex; flex-direction: column; gap: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; cursor: pointer; text-decoration: none; color: inherit; transition: border-color .15s, transform .15s, background .15s; position: relative; }
+.tile:hover { border-color: var(--accent); background: var(--surface-2); transform: translateY(-2px); }
+.tile .t-ico { font-size: 22px; width: 40px; height: 40px; border-radius: 10px; background: var(--surface-3); display: flex; align-items: center; justify-content: center; }
+.tile strong { font-size: 14px; margin-top: 4px; }
+.tile span.desc { font-size: 11.5px; color: var(--dim); line-height: 1.55; }
+.tile .meta { display: flex; gap: 5px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
+.tile .go { position: absolute; right: 14px; top: 16px; color: var(--faint); font-size: 16px; transition: color .15s, transform .15s; }
+.tile:hover .go { color: #b9a8ff; transform: translateX(2px); }
+.tile.busy { border-color: rgba(124,92,252,.7); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 7px 12px; font-size: 12px; }
+.kv span:nth-child(odd) { color: var(--dim); }
+.kv span:nth-child(even) { text-align: right; overflow-wrap: anywhere; }
+.task-card .t-name { font-size: 15px; font-weight: 700; }
+.task-card .t-state { font-size: 12px; color: var(--dim); margin: 4px 0 10px; }
+
+/* ================= 底部任务栏 + 日志抽屉 ================= */
+.dock { border-top: 1px solid var(--line); background: #0f1117; flex-shrink: 0; }
+.dock-bar { display: flex; align-items: center; gap: 12px; height: var(--dock-h); padding: 0 16px 0 20px; }
+.dock-state { width: 10px; height: 10px; border-radius: 50%; background: var(--faint); flex-shrink: 0; }
+.dock-state.running { background: var(--accent); animation: pulse 1.6s infinite; }
+.dock-state.ok { background: var(--ok); }
+.dock-state.err { background: var(--err); }
+.dock-name { font-weight: 700; font-size: 12.5px; white-space: nowrap; }
+#job-status { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.dock .progress { width: 160px; height: 4px; background: var(--line); border-radius: 3px; overflow: hidden; flex-shrink: 0; }
+.progress-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); border-radius: 3px; transition: width .3s; width: 0%; }
+.progress-fill.indeterminate { width: 35% !important; animation: indet 1.4s ease-in-out infinite; }
+@keyframes indet { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+.dock-time { font-family: Consolas, monospace; font-size: 11.5px; color: var(--dim); min-width: 44px; text-align: right; }
+.dock-drawer { display: none; border-top: 1px solid var(--line); }
+.dock.open .dock-drawer { display: block; }
+.terminal-head { display: flex; align-items: center; gap: 8px; padding: 6px 16px 6px 20px; font-size: 11.5px; color: var(--dim); background: var(--surface); }
 .terminal-body {
-  padding: 8px 10px; font-family: "Consolas", "Courier New", monospace;
-  font-size: 11.5px; line-height: 1.55; color: #a8a8a8;
-  min-height: 90px; max-height: 210px; overflow-y: auto;
+  padding: 10px 20px; font-family: Consolas, "Courier New", monospace; font-size: 11.5px; line-height: 1.6; color: #a8adbb;
+  height: 260px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #0a0b0f;
 }
-.terminal-body .cmd { color: var(--accent); }
-.terminal-body .ok { color: var(--green); }
-.terminal-body .err { color: var(--red); }
+.terminal-body .cmd { color: #b9a8ff; }
+.terminal-body .ok { color: var(--ok); }
+.terminal-body .err { color: var(--err); }
 .terminal-body .info { color: var(--orange); }
 
-/* 进度条 */
-.progress { height: 3px; background: var(--border); border-radius: 2px; overflow: hidden; margin-top: 6px; }
-.progress-fill { height: 100%; background: var(--accent); border-radius: 2px; transition: width .3s; width: 0%; }
+/* 预览弹窗（带「用于下一步」动作） */
+#preview-modal { display: none; position: fixed; inset: 0; z-index: 100; background: rgba(4,5,8,.88); align-items: center; justify-content: center; padding: 24px; gap: 20px; }
+#preview-modal img { max-width: calc(100vw - 360px); max-height: 90vh; border-radius: 12px; box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+.preview-side { width: 270px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 8px; max-height: 90vh; overflow-y: auto; }
+.preview-side h4 { font-size: 13px; }
+.preview-side .pname { font-size: 11px; color: var(--dim); overflow-wrap: anywhere; margin-bottom: 6px; }
+.preview-side .grp { font-size: 10.5px; color: var(--faint); letter-spacing: 1px; margin-top: 6px; }
+.preview-side .btn { justify-content: flex-start; }
+
+/* 提示条 */
+#toasts { position: fixed; right: 20px; bottom: calc(var(--dock-h) + 16px); z-index: 200; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+.toast { pointer-events: auto; max-width: 420px; background: var(--surface-3); border: 1px solid var(--line-2); border-left: 3px solid var(--info); border-radius: 10px; padding: 10px 14px; font-size: 12.5px; box-shadow: 0 8px 30px rgba(0,0,0,.45); animation: toastIn .2s ease-out; line-height: 1.5; }
+.toast.err { border-left-color: var(--err); }
+.toast.ok { border-left-color: var(--ok); }
+.toast .act { margin-left: 8px; }
+@keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 /* 帮助 */
-.help {
-  background: #141722; border: 1px solid var(--border); border-left: 3px solid var(--accent);
-  border-radius: 8px; padding: 8px 11px; margin-top: 8px; font-size: 11px;
-  line-height: 1.65; color: var(--dim);
-}
+.help { background: #141722; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; padding: 10px 13px; margin-top: 8px; font-size: 11.5px; line-height: 1.75; color: var(--dim); }
 .help strong { color: var(--text); }
-.help code {
-  background: #0a0b0f; padding: 1px 5px; border-radius: 4px;
-  font-family: "Consolas", monospace; font-size: 10.5px; color: var(--accent);
-}
-.collapsible { cursor: pointer; user-select: none; }
-.footer { text-align: center; padding: 10px; font-size: 10.5px; color: var(--dim); border-top: 1px solid var(--border); }
+details.fold { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 18px; margin-top: 16px; }
+details.fold[open] { padding-bottom: 16px; }
+details.fold > summary { cursor: pointer; font-weight: 700; font-size: 13.5px; padding: 12px 0; list-style: none; display: flex; align-items: center; gap: 8px; }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::after { content: '▾'; margin-left: auto; color: var(--dim); transition: transform .15s; }
+details.fold:not([open]) > summary::after { transform: rotate(-90deg); }
+#edit-completion { margin-top: 16px; border-top: 1px solid var(--line); }
 </style>
 </head>
 <body>
+<div class="app">
 
-<!-- ================= 顶部栏 ================= -->
-<div class="topbar">
-  <div class="brand">
-    <img class="logo" src="手办AI启动器.ico" width="34" height="34" alt="">
-    <div class="title">
-      <h1>手办 AI · 控制中心</h1>
-      <p>本地离线 · 出图 → 修图 → 图生3D → 3D打印</p>
-    </div>
+<!-- ================= 侧边栏 ================= -->
+<aside class="sidebar">
+  <div class="brand" onclick="navigate('home')" title="返回总览">
+    <img src="FigureAI.ico" width="36" height="36" alt="">
+    <div><h1>Figure AI</h1><p>手办 AI 工作台</p></div>
   </div>
-  <nav class="nav">
-    <a href="#card-auto">🚀 全自动</a>
-    <a href="#card-i2i">🖼️ 图生图</a>
-    <a href="#card-multiview">📐 多视图</a>
-    <a href="#card-modeledit">🧩 模型修改</a>
-    <a href="#card-edit">✏️ 修图</a>
-    <a href="#card-desen">🛡️ 去敏感</a>
-    <a href="#card-tools">📁 工具</a>
-    <a href="#card-log">🖥️ 日志</a>
+  <nav class="nav" id="nav">
+    <a class="nav-item" href="#/home" data-page="home"><span class="ico">🏠</span>总览<span class="badge"></span></a>
+    <div class="nav-group">图 像</div>
+    <a class="nav-item" href="#/i2i" data-page="i2i"><span class="ico">🎨</span>出图 · 图生图<span class="badge"></span></a>
+    <a class="nav-item" href="#/edit" data-page="edit"><span class="ico">✏️</span>修图 · 扩图<span class="badge"></span></a>
+    <a class="nav-item" href="#/desen" data-page="desen"><span class="ico">🛡️</span>去敏感化<span class="badge"></span></a>
+    <div class="nav-group">3 D 与 打 印</div>
+    <a class="nav-item" href="#/multiview" data-page="multiview"><span class="ico">📐</span>多视图<span class="badge"></span></a>
+    <a class="nav-item" href="#/auto" data-page="auto"><span class="ico">🚀</span>生成 3D / STL<span class="badge"></span></a>
+    <a class="nav-item" href="#/modeledit" data-page="modeledit"><span class="ico">🧩</span>模型修改<span class="badge"></span></a>
+    <a class="nav-item" href="#/garment" data-page="garment"><span class="ico">👗</span>服装解算<span class="badge"></span></a>
+    <a class="nav-item" href="#/pose" data-page="pose"><span class="ico">🤸</span>姿势捕捉<span class="badge"></span></a>
+    <div class="nav-group">资 源</div>
+    <a class="nav-item" href="#/library" data-page="library"><span class="ico">🖼️</span>作品库<span class="badge"></span></a>
+    <a class="nav-item" href="#/settings" data-page="settings"><span class="ico">⚙️</span>系统与设置<span class="badge"></span></a>
   </nav>
-  <div class="statusline">
-    <div class="status-item"><div class="dot" id="dot-comfy"></div>ComfyUI <strong id="st-comfy">检测中</strong></div>
-    <div class="status-item"><div class="dot" id="dot-ollama"></div>大脑 <strong id="st-ollama">检测中</strong></div>
-    <div class="status-item"><div class="dot" id="dot-gpu"></div>显存 <strong id="st-gpu">检测中</strong></div>
-    <div class="vram-tools">
-      <button class="btn btn-ghost btn-sm" type="button" id="btn-vram-soft" onclick="releaseVram('soft')" title="卸载 ComfyUI / Ollama 里的模型并清空显存缓存，ComfyUI 服务保留">🧹 释放显存</button>
-      <button class="btn btn-ghost btn-sm" type="button" id="btn-vram-full" onclick="releaseVram('full')" title="释放后再停止 ComfyUI 进程，显存完全归还；再次出图前点「一键启动」">⏏ 完全释放</button>
-      <label title="关闭这个页面约 20 秒后（或页面失联 3 分钟后），若没有任务在跑，自动完全释放显存"><input type="checkbox" id="auto-release-vram" onchange="setAutoRelease(this.checked)">关页面自动释放</label>
-    </div>
+  <div class="side-status">
+    <div class="status-item"><div class="dot" id="dot-comfy"></div>ComfyUI<strong id="st-comfy">检测中</strong></div>
+    <div class="status-item"><div class="dot" id="dot-ollama"></div>文本大脑<strong id="st-ollama">检测中</strong></div>
+    <div class="status-item"><div class="dot" id="dot-gpu"></div>显存<strong id="st-gpu">检测中</strong></div>
+  </div>
+</aside>
+
+<div class="main">
+  <!-- ================= 顶栏：导航 + 服务状态 ================= -->
+  <header class="topbar">
+    <button class="icon-btn" id="btn-back" type="button" onclick="goBack()" title="返回上一页（Alt+←）">←</button>
+    <button class="icon-btn" id="btn-home" type="button" onclick="navigate('home')" title="返回总览（Alt+Home）">⌂</button>
+    <div class="crumbs"><a href="#/home">总览</a><span class="sep" id="crumb-sep">/</span><span class="here" id="crumb-here">总览</span></div>
+    <div class="spacer"></div>
     <div class="service-banner loading" id="banner">
       <div class="service-icon" id="banner-icon">⏳</div>
-      <div class="service-text">
-        <h2 id="banner-title">正在检测服务…</h2>
-        <p id="banner-desc">请稍候</p>
-      </div>
+      <div class="service-text"><h2 id="banner-title">正在检测服务…</h2><p id="banner-desc">请稍候</p></div>
       <button class="service-btn" id="banner-btn" onclick="startComfyUI()" style="display:none">一键启动</button>
     </div>
-  </div>
-</div>
+  </header>
 
-<main class="dashboard">
+  <div class="content" id="content">
 
-  <!-- ============ 卡片：全自动生成 ============ -->
-  <section class="feature-card" id="card-auto">
-    <h3>🚀 全自动生成手办</h3>
-    <p>一句话出图 → 图生3D → 打印格式。使用「图生图」卡片里选的主图生成 STL（没选会提示）。</p>
-    <textarea class="input-box" id="desc" placeholder="例如：银发红瞳双马尾少女，水手服，全身立绘">银发红瞳双马尾少女，水手服，全身立绘</textarea>
-    <div class="chips">
-      <span class="chip" onclick="fillDesc('银发红瞳双马尾少女，水手服，全身立绘')">银发双马尾</span>
-      <span class="chip" onclick="fillDesc('粉色长发猫耳少女，女仆装，可爱表情')">粉发猫耳女仆</span>
-      <span class="chip" onclick="fillDesc('金色卷发精灵少女，白色连衣裙，花环头饰')">金发精灵</span>
-      <span class="chip" onclick="fillDesc('黑色短发哥特少女，黑色连衣裙，蕾丝头饰')">黑发哥特</span>
-    </div>
-    <div class="param-row">
-      <div><label>成品高度(mm)</label><input type="number" id="height" value="150" min="10" max="500"></div>
-      <div><label>底座(%高度)</label><input type="number" id="base" value="3" min="0" max="15"></div>
-      <div><label>抽壳(%对角线)</label><input type="number" id="hollow" value="0" min="0" max="10"></div>
-      <div><label>3D 精度（本地）</label>
-        <select id="octree-res">
-          <option value="256">标准（快，粗）</option>
-          <option value="384">兼容旧版（较快）</option>
-          <option value="512" selected>高精度（默认，保留发束/衣褶）</option>
-        </select>
-      </div>
-      <div><label>3D 引擎</label>
-        <select id="engine3d" onchange="onEngineChange()">
-          <option value="hunyuan" selected>本地 Hunyuan（免费）</option>
-          <option value="meshy-mv">Meshy 多视图（推荐：侧/背细节）</option>
-          <option value="meshy">Meshy 云（单图高精度）</option>
-          <option value="auto">自动（本地失败回退云）</option>
-        </select>
-      </div>
-      <div id="meshy-geometry-wrap" style="display:none"><label>Meshy 几何</label>
-        <select id="meshy-geometry">
-          <option value="standard" selected>标准（20 积分/次）</option>
-          <option value="2k">Ultra 2K（+5 积分）</option>
-          <option value="4k">Ultra 4K（+5 积分，最细）</option>
-        </select>
-      </div>
-    </div>
-    <div class="flex-row" id="meshy-options">
-      <label style="display:flex;align-items:center;gap:6px;margin:0">
-        <input type="checkbox" id="meshy-desens"> ☁️ 敏感内容模式：上传前最小脱敏 → Meshy 生成 → 本地还原敏感贴图
-      </label>
-    </div>
-    <div class="flex-row" id="meshy-balance-row">
-      <span class="hint" style="margin:0">Meshy 余额：<strong id="meshy-balance">—</strong> 积分</span>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="loadMeshyBalance()">刷新余额</button>
-      <span class="hint" style="margin:0">当前 Key：<strong id="meshy-key-masked">—</strong></span>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="toggleMeshyKey()">🔑 填写/更换 API Key</button>
-    </div>
-    <div id="meshy-key-panel" style="display:none;background:#141722;border:1px solid var(--border);border-radius:8px;padding:8px;margin:0 0 6px">
-      <div class="hint" style="margin:0 0 4px">换新号时把 Meshy 控制台生成的 key 粘到这里保存即可（写入 meshy_config.json，页面不回显明文）。</div>
-      <input class="input-box" type="password" id="meshy-key-input" placeholder="msy_...">
+  <!-- ======================= 总览 ======================= -->
+  <section class="page" data-page="home">
+    <div class="hero">
+      <h2>从一张图，到一个可以打印的手办</h2>
+      <p>本地 ComfyUI + Hunyuan3D + Qwen 图像编辑 + Ollama。按下面的流程一步步来，也可以直接进入任意功能。切换页面不会中断正在运行的任务，填写的内容也会保留。</p>
       <div class="btn-row">
-        <button class="btn btn-primary btn-sm" type="button" onclick="saveMeshyKey()">保存并测试</button>
-        <button class="btn btn-ghost btn-sm" type="button" onclick="testMeshyKey()">测试连接</button>
-        <button class="btn btn-ghost btn-sm" type="button" onclick="clearMeshyKey()">清除 Key</button>
+        <button class="btn btn-primary btn-lg" type="button" onclick="navigate('auto')">🚀 用参考图生成 STL</button>
+        <button class="btn btn-ghost btn-lg" type="button" onclick="navigate('i2i')">🎨 先出图 / 图生图</button>
+        <button class="btn btn-ghost btn-lg" type="button" onclick="navigate('library')">🖼️ 打开作品库</button>
       </div>
-      <div id="meshy-key-status" class="hint" style="margin:0"></div>
     </div>
-    <div class="btn-row">
-      <button class="btn btn-pink btn-sm" type="button" onclick="runMeshySTL()">☁️ 一键 Meshy 云端生成 STL（先脱敏过审）</button>
-    </div>
-    <div class="hint" id="engine-hint" style="margin:2px 0 6px">
-      云端模式：本地抠图 → 最小脱敏过审 → Meshy 生成 3D（约 20 积分/次）→ 本地还原敏感贴图 → 自动水密化 → STL。
-    </div>
-    <div class="flex-row">
-      <span>参考图（图生图主图）：</span><span id="auto-ref-label" style="color:#bbb">未选择</span>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="selectI2IImage()">📂 选择</button>
-    </div>
-    <div class="btn-row">
-      <button class="btn btn-primary" onclick="runAuto()">🚀 参考图生成 STL</button>
-      <button class="btn btn-ghost btn-sm" onclick="runImg()">🎨 只出图</button>
-      <button class="btn btn-ghost btn-sm" onclick="runModel()">🧊 只图生3D</button>
-      <button class="btn btn-ghost btn-sm" onclick="runPrint()">🖨️ 只转打印</button>
-    </div>
-    <div id="job-status" style="margin-top:6px;color:#aaa;font-size:11.5px">选择功能后将执行真实任务</div>
-    <div class="progress"><div class="progress-fill" id="prog"></div></div>
-  </section>
 
-  <!-- ============ 卡片：图生图 ============ -->
-  <section class="feature-card" id="card-i2i">
-    <h3>🖼️ 图生图 <span class="tag">主图 + 最多 2 张参考图</span></h3>
-    <p>主图决定姿势/构图。参考图给 Qwen 看人物、服装、配色细节（模型原生最多 3 张图）。</p>
-    <div class="flex-row">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="selectI2IImage()">📂 选择主图</button>
-      <span id="i2i-image-label" style="color:#aaa">尚未选择图片</span>
+    <div class="section-title">推荐流程 <span class="sub">每一步的结果都可以在预览里「送去下一步」</span></div>
+    <div class="pipeline">
+      <div class="pipe-step" onclick="navigate('i2i')"><div class="num">STEP 1</div><strong>出图 · 图生图</strong><span>文字出图，或用参考图重绘成手办风格</span></div>
+      <div class="pipe-step" onclick="navigate('edit')"><div class="num">STEP 2</div><strong>修图 · 扩图</strong><span>涂抹去除标记、局部重绘、扩展画布</span></div>
+      <div class="pipe-step" onclick="navigate('multiview')"><div class="num">STEP 3</div><strong>多视图检查</strong><span>8 方位测试图，确认侧面与背面</span></div>
+      <div class="pipe-step" onclick="navigate('auto')"><div class="num">STEP 4</div><strong>生成 3D / STL</strong><span>本地 Hunyuan 或 Meshy 云端重建</span></div>
+      <div class="pipe-step" onclick="openDir('print')"><div class="num">STEP 5</div><strong>打印成品</strong><span>打开 STL / 3MF 成品文件夹</span></div>
     </div>
-    <div class="flex-row">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="addRefs('i2i')">➕ 添加参考图（可多选）</button>
-      <span id="i2i-ref-hint" class="hint" style="margin:0">可选</span>
-    </div>
-    <div id="i2i-ref-list" class="ref-list"></div>
-    <label for="i2i-prompt">自然语言描述 / 英文提示词</label>
-    <textarea class="input-box" id="i2i-prompt" placeholder="用自然语言描述想要的画面，或英文标签；可先点“优化提示词”"></textarea>
-    <div class="btn-row" style="margin-top:4px">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="optimizeI2I()">✨ 优化提示词</button>
-      <label style="display:flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="i2i-auto" onchange="onAutoCaptionChange()"> 参考图自动识图</label>
-    </div>
-    <div id="i2i-intent" class="intent"></div>
-    <div id="i2i-caption-status" class="hint">可手动输入；勾选自动识图会调用本地视觉模型。</div>
-    <div class="param-row">
-      <div><label for="i2i-engine">编辑流程</label>
-        <select id="i2i-engine" onchange="onI2IEngineChange()">
-          <option value="pony">Pony + 可选轮廓约束</option>
-          <option value="qwen">Qwen 2509（支持参考图，较慢）</option>
-        </select>
-      </div>
-      <div><label for="i2i-style">目标风格</label>
-        <select id="i2i-style">
-          <option value="original">保留原画风</option>
-          <option value="figure_render">手办渲染（实验性）</option>
-          <option value="figure_photo">手办实拍（实验性）</option>
-        </select>
-      </div>
-    </div>
-    <label for="i2i-strength">重绘强度：<span id="i2i-strength-value">0.30</span>（越低越接近原图；仅 Pony 流程）</label>
-    <input type="range" id="i2i-strength" min="0.05" max="0.90" step="0.05" value="0.30" oninput="document.getElementById('i2i-strength-value').textContent=Number(this.value).toFixed(2)" style="width:100%;margin-bottom:4px">
-    <div class="flex-row" style="margin-bottom:6px">
-      <label style="display:flex;align-items:center;gap:5px;margin:0"><input type="checkbox" id="i2i-canny" checked> 参考图轮廓约束（SDXL Canny）</label>
-    </div>
-    <div style="background:#202a37;border:1px solid #4578af;border-radius:8px;padding:7px 10px;margin:4px 0 6px">
-      <div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;font-weight:600;color:#e6efff"><span>Qwen 模型权重</span><span id="qwen-percent">--</span></div>
-      <div style="height:7px;background:#101827;border-radius:6px;overflow:hidden;margin:5px 0"><div id="qwen-download-fill" style="height:100%;width:0%;background:#48a5ff;transition:width .4s"></div></div>
-      <div id="qwen-weight-status" style="font-size:10.5px;color:#d1deef">正在检查 Qwen 权重……</div>
-    </div>
-    <div class="btn-row"><button class="btn btn-primary" onclick="runI2I()">🖼️ 图生图</button></div>
-    <p style="margin:0">Pony 流程：英文标签、轮廓约束；Qwen 流程：中文/英文自然语言都行、参考图生效。</p>
-  </section>
 
-  <!-- ============ 卡片：多视图测试图 ============ -->
-  <section class="feature-card" id="card-multiview">
-    <h3>📐 多视图测试图 <span class="tag">8 方位 · 单张/多选重生成</span></h3>
-    <p>用主图生成 前/后/左/右 + 4 个斜侧位测试图。每张可单独生成、单独提要求；勾选多张可一键批量重生成。</p>
-    <div class="flex-row">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="mvPickMain()">📂 选择主图</button>
-      <span id="mv-main-label" style="color:#aaa;overflow-wrap:anywhere">尚未选择</span>
-    </div>
-    <div class="param-row" style="margin-bottom:4px">
-      <div><label>多视图方式</label>
-        <select id="mv-mode" onchange="onMvModeChange()">
-          <option value="mv3d" selected>🧊 3D 定格 + 上色（姿势完全不变，推荐）</option>
-          <option value="qwen">🖼️ 纯 AI 重绘（快，但可能改姿势/设定）</option>
-        </select>
-      </div>
-    </div>
-    <div class="btn-row" id="mv-build-row">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="mvBuildModel()">🧊 ① 生成 3D 粗模（约 30~60 秒）</button>
-      <select id="mv-build-engine" style="background:#0a0b0f;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:11px;padding:3px 6px">
-        <option value="hunyuan" selected>本地 Hunyuan（免费·灰模）</option>
-        <option value="meshy">Meshy 带贴图（≈30 积分·彩色）</option>
-      </select>
-    </div>
-    <label for="mv-prompt">整体要求（自然语言，可选）</label>
-    <textarea class="input-box" id="mv-prompt" placeholder="例如：手办实拍风格、干净白底、同一姿势与服装、柔和棚拍光"></textarea>
-    <div class="flex-row" style="margin-bottom:6px">
-      <label style="display:flex;align-items:center;gap:6px;margin:0">
-        <input type="checkbox" id="mv-use-refs" checked> 用已生成的其它视图做一致性参考（最多 2 张）
-      </label>
-    </div>
-    <div class="btn-row">
-      <button class="btn btn-primary btn-sm" type="button" onclick="mvRunSelected()">🔁 重新生成选中（<span id="mv-sel-count">0</span>）</button>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="mvSelectAll()">全选</button>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="mvClearSel()">清空选择</button>
-    </div>
-    <div id="mv-grid" class="mv-grid"></div>
-    <div id="mv-status" class="hint" style="margin-top:4px">3D 模式：先点「① 生成 3D 粗模」，然后每张图都有自己的「📸 渲染」按钮（几秒一张）；勾选多张可批量渲染。渲染的是同一个 3D 模型，所以姿势/道具完全不变。</div>
-  </section>
-
-  <!-- ============ 卡片：模型文件修改 ============ -->
-  <section class="feature-card" id="card-modeledit">
-    <h3>🧩 模型文件修改 <span class="tag">导入 GLB/OBJ/STL/3MF/PLY</span></h3>
-    <p>导入你自己的 3D 模型文件，用自然语言直接修改模型：外观/贴图修改（快）或几何重建（Meshy，约 20 积分）。</p>
-    <div class="flex-row">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="pickModelFile()">📂 导入模型文件</button>
-      <span id="model-path" style="color:#aaa;overflow-wrap:anywhere">尚未选择</span>
-    </div>
-    <div id="model-info" class="hint">—</div>
-    <label for="model-instruction">修改要求（自然语言）</label>
-    <textarea class="input-box" id="model-instruction" placeholder="例如：把泳圈改成红色；去掉背后的支架"></textarea>
-    <div class="param-row" style="margin-bottom:4px">
-      <div><label>修改方式</label>
-        <select id="model-edit-mode">
-          <option value="texture" selected>外观/贴图修改（快，推荐）</option>
-          <option value="rebuild">几何重建（Meshy，约 20 积分）</option>
-        </select>
-      </div>
-    </div>
-    <label style="display:flex;align-items:center;gap:6px;margin:0 0 6px;font-size:11px;color:var(--dim)">
-      <input type="checkbox" id="model-meshy-desens"> 敏感内容：上传 Meshy 前先脱敏（仅几何重建）
-    </label>
-    <div class="btn-row">
-      <button class="btn btn-primary btn-sm" type="button" onclick="runModelEdit()">✏️ 开始修改模型</button>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="renderModelViews()">📸 渲染 8 方位</button>
-      <button class="btn btn-ghost btn-sm" type="button" onclick="modelToPrint()">🖨️ 转 STL</button>
-    </div>
-    <div id="model-edit-status" class="hint" style="margin-top:4px">外观修改：渲染正面 → AI 按文字改图 → 贴图投影回模型；几何重建：渲染 → AI 改图 → Meshy 重建（结果为新模型）。</div>
-    <img id="model-preview" class="result-img" alt="模型修改预览">
-    <div id="model-result-path" class="result-path"></div>
-  </section>
-
-  <!-- ============ 卡片：修改已有图片 ============ -->
-  <section class="feature-card" id="card-edit">
-    <h3>✏️ 修改已有图片 <span class="tag">涂抹局部重绘</span></h3>
-    <p>选图 → 涂抹要改的区域 → Qwen 重绘。去除骨骼/绑定标记时优先用“保真清理”：未涂区域会保持原始像素。</p>
-    <div class="flex-row">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="pickEditImage()">📂 选择要修改的图片</button>
-      <span id="edit-image-label" style="color:#aaa;overflow-wrap:anywhere">尚未选择图片</span>
-    </div>
-    <div class="flex-row" style="margin-top:2px">
-      <label style="display:flex;align-items:center;gap:6px;margin:0"><input type="checkbox" id="edit-use-mask" onchange="toggleEditMask()"> 启用涂抹区域</label>
-    </div>
-    <div id="edit-mask-tools" style="display:none;margin-top:4px">
-      <p class="hint" style="margin-top:0">只涂要去掉的标记及其极窄边缘，不要把脚趾、线稿或大块皮肤也涂进去。“保真清理”会保留未涂区域，并避免把细节抹成马赛克。Ctrl+Z 撤销，Ctrl+Y 重做。</p>
-      <div class="param-row" style="margin-bottom:6px">
-        <div><label>处理方式</label>
-          <select id="edit-mask-method" onchange="updateEditMethodHint()">
-            <option value="remove" selected>去除标记（保真清理，推荐）</option>
-            <option value="local">局部重绘（普通：只替换涂抹区域）</option>
-            <option value="whole">整图重生成（真正重画全图，忽略涂抹）</option>
-          </select>
-        </div>
-        <div><label>生成速度 / 细节</label>
-          <select id="edit-qwen-steps">
-            <option value="12">快速 · 12 步</option>
-            <option value="16" selected>平衡 · 16 步</option>
-            <option value="20">精修 · 20 步（较慢）</option>
-          </select>
+    <div class="cols">
+      <div class="stack">
+        <div>
+          <div class="section-title">全部功能</div>
+          <div class="tiles" id="home-tiles">
+            <a class="tile" href="#/auto" data-page="auto"><span class="go">→</span><div class="t-ico">🚀</div><strong>生成 3D / STL</strong><span class="desc">参考图 → 3D 重建 → 水密化 → 按尺寸导出 STL，可加底座、抽壳。</span><div class="meta"><span class="tag">本地免费</span><span class="tag">Meshy 可选</span></div></a>
+            <a class="tile" href="#/i2i" data-page="i2i"><span class="go">→</span><div class="t-ico">🎨</div><strong>出图 · 图生图</strong><span class="desc">一句话出图；或主图 + 参考图重绘，支持自动识图和提示词优化。</span><div class="meta"><span class="tag">Pony / Qwen</span></div></a>
+            <a class="tile" href="#/edit" data-page="edit"><span class="go">→</span><div class="t-ico">✏️</div><strong>修图 · 扩图</strong><span class="desc">涂抹局部重绘、保真清理标记；扩展画布、人体打点、发束引导。</span><div class="meta"><span class="tag">Qwen 2509</span></div></a>
+            <a class="tile" href="#/multiview" data-page="multiview"><span class="go">→</span><div class="t-ico">📐</div><strong>多视图</strong><span class="desc">3D 定格渲染或 AI 重绘 8 个方位，检查侧面与背面细节。</span><div class="meta"><span class="tag">8 方位</span></div></a>
+            <a class="tile" href="#/modeledit" data-page="modeledit"><span class="go">→</span><div class="t-ico">🧩</div><strong>模型修改</strong><span class="desc">导入 GLB/OBJ/STL，用文字改外观贴图或几何重建，再转打印。</span><div class="meta"><span class="tag">贴图 / 重建</span></div></a>
+            <a class="tile" href="#/garment" data-page="garment"><span class="go">→</span><div class="t-ico">👗</div><strong>服装解算</strong><span class="desc">素体 + 立绘 → 布料解算洛丽塔服装 → 可打印 STL。</span><div class="meta"><span class="tag">15~40 分钟</span></div></a>
+            <a class="tile" href="#/pose" data-page="pose"><span class="go">→</span><div class="t-ico">🤸</div><strong>姿势捕捉</strong><span class="desc">参考图识别姿势（云端），本地套到角色模型；OBJ 可直接回 ZBrush 转置大师。</span><div class="meta"><span class="tag">AnimChar 云端</span><span class="tag">Blender 本地</span></div></a>
+            <a class="tile" href="#/desen" data-page="desen"><span class="go">→</span><div class="t-ico">🛡️</div><strong>去敏感化</strong><span class="desc">自动遮挡高风险区域；或把参考图正面纹理投影回模型。</span><div class="meta"><span class="tag">遮挡 / 还原</span></div></a>
+            <a class="tile" href="#/library" data-page="library"><span class="go">→</span><div class="t-ico">🖼️</div><strong>作品库</strong><span class="desc">最近的出图与渲染结果，点开即可送去任意下一步。</span><div class="meta"><span class="tag">最近 24 张</span></div></a>
+            <a class="tile" href="#/settings" data-page="settings"><span class="go">→</span><div class="t-ico">⚙️</div><strong>系统与设置</strong><span class="desc">显存释放、Meshy API Key、环境自检、文件夹与命令行。</span><div class="meta"><span class="tag">工具</span></div></a>
+          </div>
         </div>
       </div>
-      <p id="edit-method-hint" class="hint" style="margin:0 0 6px">保真清理：完整画面保持不动，只以高清局部重绘替换涂抹标记；适合脚趾、手指和线稿附近。</p>
-      <div class="mask-toolbar">
-        <label>画笔 <input type="range" id="edit-brush" min="2" max="150" value="30" oninput="document.getElementById('edit-brush-value').textContent=this.value"> <span id="edit-brush-value">30</span></label>
-        <label>颜色 <input type="color" id="edit-brush-color" value="#ff3030" oninput="redrawEditMask()"></label>
-        <label>透明度 <input type="range" id="edit-brush-opacity" min="10" max="100" value="35" oninput="document.getElementById('edit-opacity-value').textContent=this.value+'%';redrawEditMask()"> <span id="edit-opacity-value">35%</span></label>
-      </div>
-      <div class="btn-row">
-        <button class="btn btn-ghost btn-sm" type="button" onclick="undoEditMask()">↶ 撤销</button>
-        <button class="btn btn-ghost btn-sm" type="button" onclick="redoEditMask()">↷ 重做</button>
-        <button class="btn btn-ghost btn-sm" type="button" onclick="clearEditMask()">清空涂抹</button>
-      </div>
-      <div class="mask-wrap">
-        <img id="edit-preview" alt="待编辑图片">
-        <canvas id="edit-mask-canvas"></canvas>
-      </div>
-    </div>
-    <div class="flex-row" style="margin-top:8px">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="addRefs('edit')">➕ 添加参考图（可多选）</button>
-      <span id="edit-ref-hint" class="hint" style="margin:0">主图之外可选参考图</span>
-    </div>
-    <div id="edit-ref-list" class="ref-list"></div>
-    <label for="edit-request">修改要求（自然语言，直接说你的意图）</label>
-    <textarea class="input-box" id="edit-request" placeholder="例如：去掉底座上多余的散落麻绳，重建透明底座和自然阴影，其他保持不变"></textarea>
-    <div class="param-row" style="margin-bottom:4px">
-      <div><label>同时生成方案数</label>
-        <select id="edit-candidates">
-          <option value="1" selected>1 个（快）</option>
-          <option value="2">2 个（不同 cfg/措辞，可选）</option>
-          <option value="3">3 个（更慢）</option>
-        </select>
+      <div class="stack">
+        <div class="panel task-card">
+          <h3>当前任务</h3>
+          <div class="t-name" id="home-task-name">空闲</div>
+          <div class="t-state" id="home-task-state">还没有运行中的任务。任务在后台执行，切换页面或关闭窗口都不会中断。</div>
+          <div class="btn-row" style="margin:0">
+            <button class="btn btn-ghost btn-sm" type="button" id="home-task-go" onclick="goToJobPage()" disabled>前往该功能</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="toggleDock(true)">查看日志</button>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>系统状态 <button class="btn btn-ghost btn-sm right" type="button" onclick="checkEnv();refreshGpu()">刷新</button></h3>
+          <div class="kv">
+            <span>ComfyUI</span><span id="home-comfy">检测中</span>
+            <span>文本大脑（Ollama）</span><span id="home-ollama">检测中</span>
+            <span>显存</span><span id="home-gpu">检测中</span>
+            <span>Qwen 权重</span><span id="home-qwen">检测中</span>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>最近作品 <a class="link right" style="font-size:11.5px;font-weight:400" href="#/library">全部 →</a></h3>
+          <div class="strip" id="home-recent"></div>
+          <div class="hint" id="home-recent-empty">还没有输出文件。</div>
+        </div>
       </div>
     </div>
-    <div class="btn-row">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="optimizeEdit()">✨ 优化修改要求</button>
-      <button class="btn btn-primary btn-sm" type="button" onclick="runEditImage()">✏️ 开始修改图片</button>
+  </section>
+
+  <!-- ======================= 生成 3D / STL ======================= -->
+  <section class="page" data-page="auto" hidden>
+    <div class="page-head">
+      <div class="page-icon">🚀</div>
+      <div><h2>生成 3D / STL</h2><p>参考图 → 3D 重建 → 水密化 / 扶正 / 底座 → 按尺寸导出 STL，成品保存到「打印成品」文件夹。</p></div>
+      <div class="head-actions"><button class="btn btn-ghost btn-sm" type="button" onclick="openDir('print')">📂 打印成品</button></div>
     </div>
-    <div id="edit-intent" class="intent"></div>
-    <div id="edit-status" class="hint" style="margin-top:4px">优化为可选步骤；提交时会把“优化后的提示词 + 你的原始意图”一起交给模型。</div>
-    <img id="edit-result" class="result-img" alt="修改结果预览">
-    <div id="edit-result-path" class="result-path"></div>
-    <div id="edit-candidate-status" class="hint" style="margin-top:4px"></div>
-    <div id="edit-candidate-gallery" class="cand-grid"></div>
-    <details id="edit-completion">
-      <summary>🖌️ 扩图、人体打点与发束引导（展开）</summary>
+    <div class="cols">
+      <div class="stack">
+        <div class="panel">
+          <h3><span class="step">1</span>参考图</h3>
+          <div class="picker" onclick="selectAutoImage()">
+            <div class="pthumb" id="auto-ref-thumb">🖼️</div>
+            <div class="pinfo"><strong>点击选择参考图</strong><span id="auto-ref-label">未选择（默认沿用「图生图」里的主图）</span></div>
+          </div>
+          <div class="hint" style="margin:0">建议：人物全身、背景干净、正面或 3/4 侧面。也可以在作品库里点开图片 → 「生成 STL」。</div>
+        </div>
+        <div class="panel">
+          <h3><span class="step">2</span>打印参数</h3>
+          <div class="param-row">
+            <div><label>成品高度 (mm)</label><input type="number" id="height" value="150" min="10" max="500"></div>
+            <div><label>底座（% 高度）</label><input type="number" id="base" value="3" min="0" max="15"></div>
+            <div><label>抽壳（% 对角线）</label><input type="number" id="hollow" value="0" min="0" max="10"></div>
+            <div><label>3D 精度（本地）</label>
+              <select id="octree-res">
+                <option value="256">标准（快，粗）</option>
+                <option value="384">兼容旧版（较快）</option>
+                <option value="512" selected>高精度（默认，保留发束/衣褶）</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="panel">
+          <h3><span class="step">3</span>3D 引擎</h3>
+          <div class="param-row">
+            <div><label>引擎</label>
+              <select id="engine3d" onchange="onEngineChange()">
+                <option value="hunyuan" selected>本地 Hunyuan（免费）</option>
+                <option value="meshy-mv">Meshy 多视图（推荐：侧/背细节）</option>
+                <option value="meshy">Meshy 云（单图高精度）</option>
+                <option value="auto">自动（本地失败回退云）</option>
+              </select>
+            </div>
+            <div id="meshy-geometry-wrap" style="display:none"><label>Meshy 几何</label>
+              <select id="meshy-geometry">
+                <option value="standard" selected>标准（20 积分/次）</option>
+                <option value="2k">Ultra 2K（+5 积分）</option>
+                <option value="4k">Ultra 4K（+5 积分，最细）</option>
+              </select>
+            </div>
+          </div>
+          <div class="callout" id="engine-hint">本地 Hunyuan3D：免费、离线；建议 3D 精度选「高精度(512)」，但仍受单视角信息限制。</div>
+          <div class="flex-row" id="meshy-options">
+            <label class="check"><input type="checkbox" id="meshy-desens" disabled> ☁️ 敏感内容模式：上传前最小脱敏 → Meshy 生成 → 本地还原敏感贴图</label>
+          </div>
+          <div class="flex-row" id="meshy-balance-row" style="margin:0">
+            <span class="hint" style="margin:0">Meshy 余额：<strong id="meshy-balance">—</strong> 积分</span>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="loadMeshyBalance()">刷新</button>
+            <span class="hint" style="margin:0">Key：<strong id="meshy-key-masked">—</strong></span>
+            <a class="link" style="font-size:11.5px" onclick="navigate('settings')">管理 API Key →</a>
+          </div>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="panel sticky">
+          <h3><span class="step">4</span>开始生成</h3>
+          <button class="btn btn-primary btn-lg btn-block" type="button" onclick="runAuto()">🚀 用参考图生成 STL</button>
+          <div class="hint" style="text-align:center">按左侧所选引擎运行；成品保存到「打印成品」</div>
+          <div class="divider"></div>
+          <button class="btn btn-pink btn-block" type="button" onclick="runMeshySTL()">☁️ 一键 Meshy 云端生成（先脱敏过审）</button>
+          <div class="hint">本地抠图 → 最小脱敏 → Meshy 生成（约 20 积分）→ 本地还原敏感贴图 → 水密化 → STL。</div>
+          <div class="divider"></div>
+          <div class="hint" style="margin-top:0">单步工具（会弹窗选择文件）</div>
+          <div class="btn-row" style="margin:0">
+            <button class="btn btn-ghost btn-sm" type="button" onclick="runModel()">🧊 只图生 3D</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="runPrint()">🖨️ 已有模型转打印格式</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 出图 · 图生图 ======================= -->
+  <section class="page" data-page="i2i" hidden>
+    <div class="page-head">
+      <div class="page-icon">🎨</div>
+      <div><h2>出图 · 图生图</h2><p>主图决定姿势与构图；参考图给 Qwen 看人物、服装、配色细节（模型原生最多 3 张图）。也可以不用参考图，直接用文字出图。</p></div>
+    </div>
+    <div class="cols">
+      <div class="stack">
+        <div class="panel">
+          <h3><span class="step">1</span>主图与参考图 <span class="tag">主图 + 最多 2 张参考</span></h3>
+          <div class="picker" onclick="selectI2IImage()">
+            <div class="pthumb" id="i2i-thumb">🖼️</div>
+            <div class="pinfo"><strong>点击选择主图</strong><span id="i2i-image-label">尚未选择图片</span></div>
+          </div>
+          <div class="flex-row">
+            <button class="btn btn-ghost btn-sm" type="button" onclick="addRefs('i2i')">➕ 添加参考图（可多选）</button>
+            <span id="i2i-ref-hint" class="hint" style="margin:0">可选</span>
+          </div>
+          <div id="i2i-ref-list" class="ref-list"></div>
+        </div>
+        <div class="panel">
+          <h3><span class="step">2</span>描述想要的画面</h3>
+          <textarea class="input-box" id="i2i-prompt" placeholder="用自然语言描述想要的画面，或英文标签；可先点“优化提示词”"></textarea>
+          <div class="btn-row">
+            <button class="btn btn-ghost btn-sm" type="button" onclick="optimizeI2I()">✨ 优化提示词</button>
+            <label class="check"><input type="checkbox" id="i2i-auto" onchange="onAutoCaptionChange()"> 参考图自动识图</label>
+          </div>
+          <div id="i2i-intent" class="intent"></div>
+          <div id="i2i-caption-status" class="hint">可手动输入；勾选自动识图会调用本地视觉模型。</div>
+        </div>
+        <div class="panel">
+          <h3><span class="step">3</span>参数</h3>
+          <div class="param-row">
+            <div><label for="i2i-engine">编辑流程</label>
+              <select id="i2i-engine" onchange="onI2IEngineChange()">
+                <option value="pony">Pony + 可选轮廓约束</option>
+                <option value="qwen">Qwen 2509（支持参考图，较慢）</option>
+              </select>
+            </div>
+            <div><label for="i2i-style">目标风格</label>
+              <select id="i2i-style">
+                <option value="original">保留原画风</option>
+                <option value="figure_render">手办渲染（实验性）</option>
+                <option value="figure_photo">手办实拍（实验性）</option>
+              </select>
+            </div>
+          </div>
+          <label for="i2i-strength">重绘强度：<span id="i2i-strength-value">0.30</span>（越低越接近原图；仅 Pony 流程）</label>
+          <input type="range" id="i2i-strength" min="0.05" max="0.90" step="0.05" value="0.30" oninput="document.getElementById('i2i-strength-value').textContent=Number(this.value).toFixed(2)" style="width:100%;margin:4px 0 8px">
+          <label class="check" style="margin-bottom:10px"><input type="checkbox" id="i2i-canny" checked> 参考图轮廓约束（SDXL Canny，仅 Pony 流程）</label>
+          <div style="background:#151d2a;border:1px solid #2c4568;border-radius:8px;padding:8px 11px">
+            <div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;font-weight:600;color:#e6efff"><span>Qwen 模型权重</span><span id="qwen-percent">--</span></div>
+            <div style="height:6px;background:#0d1420;border-radius:6px;overflow:hidden;margin:6px 0"><div id="qwen-download-fill" style="height:100%;width:0%;background:#48a5ff;transition:width .4s"></div></div>
+            <div id="qwen-weight-status" style="font-size:11px;color:#b9c8dd">正在检查 Qwen 权重……</div>
+          </div>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="panel sticky">
+          <h3><span class="step">4</span>生成</h3>
+          <button class="btn btn-primary btn-lg btn-block" type="button" onclick="runI2I()">🖼️ 开始图生图</button>
+          <div class="hint">Pony：英文标签、轮廓约束；Qwen：中文/英文自然语言都行、参考图生效。</div>
+          <div class="divider"></div>
+          <h3 style="font-size:13px;margin-bottom:8px">最新输出</h3>
+          <div class="result-empty" id="i2i-result-empty">生成完成后在这里显示；点击图片可送去修图 / 多视图 / 生成 STL。</div>
+          <img id="i2i-result" class="result-img" alt="最新输出">
+          <div id="i2i-result-path" class="result-path"></div>
+        </div>
+        <div class="panel">
+          <h3>不用参考图：文字直接出图 <span class="tag">txt2img</span></h3>
+          <textarea class="input-box" id="desc" placeholder="例如：银发红瞳双马尾少女，水手服，全身立绘">银发红瞳双马尾少女，水手服，全身立绘</textarea>
+          <div class="chips">
+            <span class="chip" onclick="fillDesc('银发红瞳双马尾少女，水手服，全身立绘')">银发双马尾</span>
+            <span class="chip" onclick="fillDesc('粉色长发猫耳少女，女仆装，可爱表情')">粉发猫耳女仆</span>
+            <span class="chip" onclick="fillDesc('金色卷发精灵少女，白色连衣裙，花环头饰')">金发精灵</span>
+            <span class="chip" onclick="fillDesc('黑色短发哥特少女，黑色连衣裙，蕾丝头饰')">黑发哥特</span>
+          </div>
+          <button class="btn btn-ghost" type="button" onclick="runImg()">🎨 只出图</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 修图 · 扩图 ======================= -->
+  <section class="page" data-page="edit" hidden>
+    <div class="page-head">
+      <div class="page-icon">✏️</div>
+      <div><h2>修图 · 扩图</h2><p>选图 → 涂抹要改的区域 → Qwen 重绘。去除骨骼/绑定标记时优先用「保真清理」：未涂区域保持原始像素。需要扩展画布或人体打点时展开页面底部的「扩图与打点补全」。</p></div>
+    </div>
+    <div class="cols">
+      <div class="stack">
+        <div class="panel">
+          <h3><span class="step">1</span>原图与涂抹区域</h3>
+          <div class="picker" onclick="pickEditImage()">
+            <div class="pthumb" id="edit-thumb">🖼️</div>
+            <div class="pinfo"><strong>点击选择要修改的图片</strong><span id="edit-image-label">尚未选择图片</span></div>
+          </div>
+          <label class="check"><input type="checkbox" id="edit-use-mask" onchange="toggleEditMask()"> 启用涂抹区域（只改涂到的地方）</label>
+          <div id="edit-mask-tools" style="display:none;margin-top:10px">
+            <div class="callout warn">只涂要去掉的标记及其极窄边缘，不要把脚趾、线稿或大块皮肤也涂进去。Ctrl+Z 撤销，Ctrl+Y 重做。</div>
+            <div class="param-row">
+              <div><label>处理方式</label>
+                <select id="edit-mask-method" onchange="updateEditMethodHint()">
+                  <option value="remove" selected>去除标记（保真清理，推荐）</option>
+                  <option value="local">局部重绘（普通：只替换涂抹区域）</option>
+                  <option value="whole">整图重生成（真正重画全图，忽略涂抹）</option>
+                </select>
+              </div>
+              <div><label>生成速度 / 细节</label>
+                <select id="edit-qwen-steps">
+                  <option value="12">快速 · 12 步</option>
+                  <option value="16" selected>平衡 · 16 步</option>
+                  <option value="20">精修 · 20 步（较慢）</option>
+                </select>
+              </div>
+            </div>
+            <p id="edit-method-hint" class="hint">保真清理：完整画面保持不动，只以高清局部重绘替换涂抹标记；适合脚趾、手指和线稿附近。</p>
+            <div class="mask-toolbar">
+              <label>画笔 <input type="range" id="edit-brush" min="2" max="150" value="30" oninput="document.getElementById('edit-brush-value').textContent=this.value"> <span id="edit-brush-value">30</span></label>
+              <label>颜色 <input type="color" id="edit-brush-color" value="#ff3030" oninput="redrawEditMask()"></label>
+              <label>透明度 <input type="range" id="edit-brush-opacity" min="10" max="100" value="35" oninput="document.getElementById('edit-opacity-value').textContent=this.value+'%';redrawEditMask()"> <span id="edit-opacity-value">35%</span></label>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-ghost btn-sm" type="button" onclick="undoEditMask()">↶ 撤销</button>
+              <button class="btn btn-ghost btn-sm" type="button" onclick="redoEditMask()">↷ 重做</button>
+              <button class="btn btn-ghost btn-sm" type="button" onclick="clearEditMask()">清空涂抹</button>
+            </div>
+            <div class="mask-wrap">
+              <img id="edit-preview" alt="待编辑图片">
+              <canvas id="edit-mask-canvas"></canvas>
+            </div>
+          </div>
+        </div>
+        <div class="panel">
+          <h3><span class="step">2</span>修改要求</h3>
+          <div class="flex-row">
+            <button class="btn btn-ghost btn-sm" type="button" onclick="addRefs('edit')">➕ 添加参考图（可多选）</button>
+            <span id="edit-ref-hint" class="hint" style="margin:0">主图之外可选参考图</span>
+          </div>
+          <div id="edit-ref-list" class="ref-list"></div>
+          <label for="edit-request" class="field-label">修改要求（自然语言，直接说你的意图）</label>
+          <textarea class="input-box" id="edit-request" placeholder="例如：去掉底座上多余的散落麻绳，重建透明底座和自然阴影，其他保持不变"></textarea>
+          <div class="param-row">
+            <div><label>同时生成方案数</label>
+              <select id="edit-candidates">
+                <option value="1" selected>1 个（快）</option>
+                <option value="2">2 个（不同 cfg/措辞，可选）</option>
+                <option value="3">3 个（更慢）</option>
+              </select>
+            </div>
+          </div>
+          <div id="edit-intent" class="intent"></div>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="panel sticky">
+          <h3><span class="step">3</span>生成与结果</h3>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-lg" style="flex:1;justify-content:center" type="button" onclick="runEditImage()">✏️ 开始修改图片</button>
+            <button class="btn btn-ghost" type="button" onclick="optimizeEdit()">✨ 优化要求</button>
+          </div>
+          <div id="edit-status" class="hint">优化为可选步骤；提交时会把“优化后的提示词 + 你的原始意图”一起交给模型。</div>
+          <img id="edit-result" class="result-img" alt="修改结果预览">
+          <div id="edit-result-path" class="result-path"></div>
+          <div id="edit-candidate-status" class="hint"></div>
+          <div id="edit-candidate-gallery" class="cand-grid"></div>
+        </div>
+      </div>
+    </div>
+    <details id="edit-completion" class="fold">
+      <summary>🖌️ 扩图与打点补全 <span class="tag">扩展画布 · 人体打点 · 发束引导</span></summary>
       <div id="completion-inline"><!-- COMPLETION_INLINE --></div>
     </details>
   </section>
 
-  <!-- ============ 卡片：去敏感化 ============ -->
-  <section class="feature-card" id="card-desen">
-    <h3>🛡️ 去敏感化 / 还原3D</h3>
-    <p>自动遮挡高风险区域，结果存到出图目录。还原3D只把参考图正面投影到模型，侧面和背面会拉伸。</p>
-    <input class="input-box" type="text" id="desen-input" placeholder="图片路径，如 E:\AI\ComfyUI\output\xxx.png">
-    <div class="flex-row">
-      <button class="btn btn-ghost btn-sm" type="button" onclick="pickDesensitizeImage()">📂 选择图片</button>
-      <div class="param-row" style="margin:0;flex:1;min-width:130px">
-        <div><label>遮挡强度</label>
-          <select id="desen-strength">
-            <option value="auto">auto（自动检测）</option>
-            <option value="full">full（全身遮挡）</option>
-            <option value="minimal">minimal（仅裆部）</option>
+  <!-- ======================= 去敏感化 ======================= -->
+  <section class="page" data-page="desen" hidden>
+    <div class="page-head">
+      <div class="page-icon">🛡️</div>
+      <div><h2>去敏感化 / 还原 3D</h2><p>自动遮挡高风险区域，结果存到出图目录。还原 3D 只把参考图正面投影到模型，侧面和背面会拉伸。</p></div>
+    </div>
+    <div class="cols even">
+      <div class="panel">
+        <h3>去敏感化</h3>
+        <div class="picker" onclick="pickDesensitizeImage()">
+          <div class="pthumb" id="desen-thumb">🖼️</div>
+          <div class="pinfo"><strong>点击选择图片</strong><span>或在下方粘贴路径</span></div>
+        </div>
+        <input class="input-box" type="text" id="desen-input" placeholder="图片完整路径">
+        <div class="param-row">
+          <div><label>遮挡强度</label>
+            <select id="desen-strength">
+              <option value="auto">auto（自动检测）</option>
+              <option value="full">full（全身遮挡）</option>
+              <option value="minimal">minimal（仅裆部）</option>
+            </select>
+          </div>
+        </div>
+        <button class="btn btn-pink" type="button" onclick="runDesensitize()">🛡️ 开始去敏感化</button>
+      </div>
+      <div class="panel">
+        <h3>还原 3D（正面纹理投影）</h3>
+        <p>依次弹窗选择：① 3D 模型 ② 原始参考图。结果为带纹理的新模型。</p>
+        <button class="btn btn-ghost" type="button" onclick="runRestore()">🔄 选择模型与原图并还原</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 多视图 ======================= -->
+  <section class="page" data-page="multiview" hidden>
+    <div class="page-head">
+      <div class="page-icon">📐</div>
+      <div><h2>多视图测试图</h2><p>用主图生成 前/后/左/右 + 4 个斜侧位。每张可单独生成、单独提要求；勾选多张可批量重生成。</p></div>
+    </div>
+    <div class="cols">
+      <div class="panel">
+        <h3><span class="step">1</span>主图与方式</h3>
+        <div class="picker" onclick="mvPickMain()">
+          <div class="pthumb" id="mv-thumb">🖼️</div>
+          <div class="pinfo"><strong>点击选择主图</strong><span id="mv-main-label">尚未选择</span></div>
+        </div>
+        <div class="param-row">
+          <div><label>多视图方式</label>
+            <select id="mv-mode" onchange="onMvModeChange()">
+              <option value="mv3d" selected>🧊 3D 定格 + 上色（姿势完全不变，推荐）</option>
+              <option value="qwen">🖼️ 纯 AI 重绘（快，但可能改姿势/设定）</option>
+            </select>
+          </div>
+        </div>
+        <div class="btn-row" id="mv-build-row">
+          <button class="btn btn-ghost btn-sm" type="button" onclick="mvBuildModel()">🧊 ① 生成 3D 粗模（约 30~60 秒）</button>
+          <select id="mv-build-engine" style="background:#0a0b0f;border:1px solid var(--line);border-radius:7px;color:var(--text);font-size:12px;padding:5px 8px">
+            <option value="hunyuan" selected>本地 Hunyuan（免费·灰模）</option>
+            <option value="meshy">Meshy 带贴图（≈30 积分·彩色）</option>
           </select>
         </div>
       </div>
-    </div>
-    <div class="btn-row">
-      <button class="btn btn-pink btn-sm" onclick="runDesensitize()">🛡️ 去敏感化</button>
-      <button class="btn btn-ghost btn-sm" onclick="runRestore()">🔄 还原3D（正面纹理投影）</button>
-    </div>
-  </section>
-
-  <!-- ============ 卡片：文件与工具 ============ -->
-  <section class="feature-card" id="card-tools">
-    <h3>📁 文件 & 环境</h3>
-    <p>打开目录、命令行、环境自检、命令参考。</p>
-    <div class="btn-row">
-      <button class="btn btn-ghost btn-sm" onclick="openDir('output')">📂 出图/3D输出</button>
-      <button class="btn btn-ghost btn-sm" onclick="openDir('print')">📂 打印成品</button>
-      <button class="btn btn-ghost btn-sm" onclick="openDir('project')">📂 项目目录</button>
-      <button class="btn btn-ghost btn-sm" onclick="openCmd()">⌨️ 命令行</button>
-    </div>
-    <div class="btn-row">
-      <button class="btn btn-ghost btn-sm" onclick="checkEnv()">🔍 重新检测</button>
-      <button class="btn btn-ghost btn-sm" onclick="runDoctor()">🩺 环境自检</button>
-      <button class="btn btn-ghost btn-sm" onclick="toggleHelp()">📖 命令参考</button>
-    </div>
-    <div class="help" id="help-section" style="display:none">
-      <strong>⚙️ 命令行参考：</strong><br>
-      <code>python fig.py auto "描述"</code> — 全自动<br>
-      <code>python fig.py i2i "参考图.png" "提示词" --engine qwen --refs a.png b.png</code> — 图生图（带参考图）<br>
-      <code>python fig.py edit_image "图.png" "要求" --method local --mask m.png --refs a.png</code> — 局部重绘<br>
-      <code>python fig.py model 图.png --remesh-res 512 --smooth-iters 3 --faces 0</code> — 高精度 3D<br>
-      <code>python fig.py print 模型.glb --model-height 150 --base 0.05 --hollow 0.04</code> — 打印格式<br>
-      <code>python fig.py doctor</code> — 环境自检<br><br>
-      <strong>📦 输出位置：</strong> 出图 + 3D：<code>E:\AI\ComfyUI\output\</code> · 打印成品：<code>I:\AI\最终成品\</code>
-    </div>
-  </section>
-
-  <!-- ============ 卡片：最近输出 ============ -->
-  <section class="feature-card" id="card-recent">
-    <h3>🖼️ 最近输出
-      <button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="loadRecentOutputs(true)">刷新</button>
-    </h3>
-    <p>最新出图 / 3D 预览，点缩略图放大查看；文件都在 <code>E:\AI\ComfyUI\output</code>。</p>
-    <div id="recent-grid" class="recent-grid"></div>
-    <div id="recent-empty" class="hint">还没有输出文件。</div>
-  </section>
-
-  <!-- ============ 卡片：终端 ============ -->
-  <section class="feature-card" id="card-log" style="padding:10px">
-    <div class="terminal">
-      <div class="terminal-header">
-        <div class="terminal-dot" style="background:#ef4444"></div>
-        <div class="terminal-dot" style="background:#fb923c"></div>
-        <div class="terminal-dot" style="background:#4ade80"></div>
-        <span>本地终端 · 实时输出</span>
-        <button class="btn btn-ghost btn-sm" style="margin-left:auto;padding:2px 8px" onclick="clearTerm()">清空</button>
+      <div class="panel">
+        <h3><span class="step">2</span>要求与批量操作</h3>
+        <textarea class="input-box" id="mv-prompt" placeholder="整体要求（可选）：手办实拍风格、干净白底、同一姿势与服装、柔和棚拍光"></textarea>
+        <label class="check" style="margin-bottom:10px"><input type="checkbox" id="mv-use-refs" checked> 用已生成的其它视图做一致性参考（最多 2 张）</label>
+        <div class="btn-row" style="margin:0">
+          <button class="btn btn-primary btn-sm" type="button" onclick="mvRunSelected()">🔁 处理选中（<span id="mv-sel-count">0</span>）</button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="mvSelectAll()">全选</button>
+          <button class="btn btn-ghost btn-sm" type="button" onclick="mvClearSel()">清空选择</button>
+        </div>
       </div>
-      <div class="terminal-body" id="term"><span class="info">[系统]</span> 控制中心已加载。<br></div>
+    </div>
+    <div id="mv-status" class="callout" style="margin-top:16px">3D 模式：先点「① 生成 3D 粗模」，然后每张图都有自己的「📸 渲染」按钮（几秒一张）；勾选多张可批量渲染。渲染的是同一个 3D 模型，所以姿势/道具完全不变。</div>
+    <div id="mv-grid" class="mv-grid"></div>
+  </section>
+
+  <!-- ======================= 模型修改 ======================= -->
+  <section class="page" data-page="modeledit" hidden>
+    <div class="page-head">
+      <div class="page-icon">🧩</div>
+      <div><h2>模型文件修改</h2><p>导入你自己的 3D 模型文件（GLB/OBJ/STL/3MF/PLY），用自然语言修改：外观/贴图修改（快）或几何重建（Meshy，约 20 积分）。</p></div>
+    </div>
+    <div class="cols">
+      <div class="stack">
+        <div class="panel">
+          <h3><span class="step">1</span>模型文件</h3>
+          <div class="picker" onclick="pickModelFile()">
+            <div class="pthumb">🧊</div>
+            <div class="pinfo"><strong>点击导入模型文件</strong><span id="model-path">尚未选择</span></div>
+          </div>
+          <div id="model-info" class="hint">—</div>
+        </div>
+        <div class="panel">
+          <h3><span class="step">2</span>修改要求</h3>
+          <textarea class="input-box" id="model-instruction" placeholder="例如：把泳圈改成红色；去掉背后的支架"></textarea>
+          <div class="param-row">
+            <div><label>修改方式</label>
+              <select id="model-edit-mode">
+                <option value="texture" selected>外观/贴图修改（快，推荐）</option>
+                <option value="rebuild">几何重建（Meshy，约 20 积分）</option>
+              </select>
+            </div>
+          </div>
+          <label class="check"><input type="checkbox" id="model-meshy-desens"> 敏感内容：上传 Meshy 前先脱敏（仅几何重建）</label>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="panel sticky">
+          <h3><span class="step">3</span>执行</h3>
+          <button class="btn btn-primary btn-lg btn-block" type="button" onclick="runModelEdit()">✏️ 开始修改模型</button>
+          <div class="btn-row" style="margin-top:8px">
+            <button class="btn btn-ghost btn-sm" type="button" onclick="renderModelViews()">📸 渲染 8 方位（到多视图）</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="modelToPrint()">🖨️ 转 STL</button>
+          </div>
+          <div id="model-edit-status" class="hint">外观修改：渲染正面 → AI 按文字改图 → 贴图投影回模型；几何重建：渲染 → AI 改图 → Meshy 重建（结果为新模型）。转 STL 使用「生成 3D / STL」页的打印参数。</div>
+          <img id="model-preview" class="result-img" alt="模型修改预览">
+          <div id="model-result-path" class="result-path"></div>
+        </div>
+      </div>
     </div>
   </section>
 
-</main>
+  <!-- ======================= 服装解算 ======================= -->
+  <section class="page" data-page="garment" hidden>
+    <div class="page-head">
+      <div class="page-icon">👗</div>
+      <div><h2>服装解算</h2><p>A-pose 素体 + 角色立绘多视图：本地视觉模型读立绘填版型参数 → 布料解算（多层、泡泡袖、撑裙）→ 花边 → 填实出件 → 质检闭环（不达标自动改参数重跑）。成品存到「打印成品」，单件约 15~40 分钟。</p></div>
+    </div>
+    <div class="cols">
+      <div class="panel">
+        <h3><span class="step">1</span>输入</h3>
+        <div class="picker" onclick="gmPickBody()">
+          <div class="pthumb">🧍</div>
+          <div class="pinfo"><strong>选择素体（.mb / .obj）</strong><span id="gm-body-label">尚未选择</span></div>
+        </div>
+        <div class="picker" onclick="gmPickArt()">
+          <div class="pthumb">🖼️</div>
+          <div class="pinfo"><strong>选择立绘（可多选）</strong><span id="gm-art-label">尚未选择（第一张为正面；文件名含 left/right/back 表示方位）</span></div>
+        </div>
+        <div class="param-row">
+          <div><label>姿势</label><select id="gm-pose"><option value="">A-pose（不过渡）</option></select></div>
+          <div><label>成品高度 mm（0 = 素体原尺寸）</label><input id="gm-height" type="number" value="0" min="0" max="500"></div>
+          <div><label>角色名（可选）</label><input id="gm-name" type="text" placeholder="例如 chara01"></div>
+        </div>
+      </div>
+      <div class="panel sticky">
+        <h3><span class="step">2</span>开始</h3>
+        <button class="btn btn-primary btn-lg btn-block" type="button" onclick="runGarment()">👗 开始服装解算</button>
+        <div class="hint">需要 Ollama（视觉模型，会自动启动）；可在启动前到「系统与设置」释放显存。姿势过渡需要带骨骼的 Maya 素体。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 姿势捕捉 ======================= -->
+  <section class="page" data-page="pose" hidden>
+    <div class="page-head">
+      <div class="page-icon">🤸</div>
+      <div><h2>姿势捕捉</h2><p>参考图上传到 AnimChar 云端识别姿势（Mixamo 骨架，消耗积分），其余在本机 Blender 完成：自动绑定 → 套用姿势 → 输出摆好姿势的 GLB（可送去生成 STL）。模型是 OBJ 时另出一份顶点顺序不变的 OBJ，回 ZBrush 用转置大师 TPose &gt; SubT 套回高模。</p></div>
+      <div class="head-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="poseOpenDir()">📂 姿势输出</button>
+      </div>
+    </div>
+    <div class="cols">
+      <div class="panel">
+        <h3><span class="step">1</span>姿势来源</h3>
+        <div class="picker" onclick="posePickImage()">
+          <div class="pthumb">🖼️</div>
+          <div class="pinfo"><strong>选择参考图（.png / .jpg）</strong><span id="pose-image-label">尚未选择（图中只放一个人效果最好）</span></div>
+        </div>
+        <div class="picker" onclick="posePickGlb()">
+          <div class="pthumb">🦴</div>
+          <div class="pinfo"><strong>或：用已有姿势文件（.glb，不消耗积分）</strong><span id="pose-glb-label">未选择</span></div>
+        </div>
+        <div class="param-row">
+          <div><label>识别方式</label><select id="pose-kind"><option value="general">通用（卡通 / 草图 / 写实）</option><option value="standard">标准（真人 / 写实图）</option></select></div>
+          <div><label class="check" style="margin-top:22px"><input type="checkbox" id="pose-optimize">姿势优化（实验：脚贴地、手指）</label></div>
+        </div>
+        <h3 style="margin-top:18px"><span class="step">2</span>角色模型（可选）</h3>
+        <div class="picker" onclick="posePickMesh()">
+          <div class="pthumb">🧍</div>
+          <div class="pinfo"><strong>选择角色模型（.obj / .fbx / .glb / .stl）</strong><span id="pose-mesh-label">不选则只下载姿势文件</span></div>
+        </div>
+        <div class="picker" onclick="posePickOrder()">
+          <div class="pthumb">🔢</div>
+          <div class="pinfo"><strong>顶点顺序参考 OBJ（可选）</strong><span id="pose-order-label">模型是 Mixamo / AccuRIG 绑好的 FBX 时，选 ZBrush 导出的原始 TPoseMesh OBJ</span></div>
+        </div>
+        <div class="param-row">
+          <div><label>模型朝向修正</label><select id="pose-rot"><option value="0">不旋转（模型面朝前）</option><option value="180">转 180°</option><option value="90">转 90°</option><option value="270">转 270°</option></select></div>
+          <div><label>名称（可选）</label><input id="pose-name" type="text" placeholder="例如 chara01_pose"></div>
+        </div>
+        <label class="check" title="单张图识别会带上拍摄俯仰角，导致整个人前倾或后仰；开启后把躯干扶正。坐、躺、跳跃等姿势请关闭"><input type="checkbox" id="pose-upright" checked>站姿自动扶正（坐 / 躺 / 跳跃姿势请关闭）</label>
+      </div>
+      <div class="panel sticky">
+        <h3><span class="step">3</span>开始</h3>
+        <button class="btn btn-primary btn-lg btn-block" type="button" onclick="runPose()">🤸 捕捉并套用姿势</button>
+        <div class="hint">AnimChar 账号：<strong id="animchar-key-masked">—</strong>（在「系统与设置」管理）<button class="btn btn-ghost btn-sm" type="button" style="margin-left:6px;padding:2px 8px" onclick="loadAnimcharAccounts()">↻</button></div>
+        <div id="animchar-accounts-pose" class="ac-list"></div>
+        <div class="hint">没有骨架的模型会自动绑定 Mixamo 骨架，Q 版等比例差异大的角色关节可能不准，建议先在 Mixamo / AccuRIG 绑好再导入 FBX。</div>
+        <details class="hint"><summary>ZBrush 流程</summary>
+          1. ZBrush：Zplugin → Transpose Master → TPoseMesh，再 Export 为 OBJ。<br>
+          2. 这里选参考图 + 该 OBJ，开始。<br>
+          3. 回 ZBrush：Import 输出目录里的 <code>*_ZBrush.obj</code>，再点 TPose &gt; SubT，姿势就套到所有高模子工具上。
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 作品库 ======================= -->
+  <section class="page" data-page="library" hidden>
+    <div class="page-head">
+      <div class="page-icon">🖼️</div>
+      <div><h2>作品库</h2><p>最近的出图 / 渲染结果。点开任意图片，可以直接「送去修图 / 图生图 / 多视图 / 生成 STL」。</p></div>
+      <div class="head-actions">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="loadRecentOutputs(true)">↻ 刷新</button>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="openDir('output')">📂 出图 / 3D 输出</button>
+        <button class="btn btn-ghost btn-sm" type="button" onclick="openDir('print')">📂 打印成品</button>
+      </div>
+    </div>
+    <div id="recent-grid" class="recent-grid"></div>
+    <div id="recent-empty" class="result-empty">还没有输出文件。</div>
+  </section>
+
+  <!-- ======================= 系统与设置 ======================= -->
+  <section class="page" data-page="settings" hidden>
+    <div class="page-head">
+      <div class="page-icon">⚙️</div>
+      <div><h2>系统与设置</h2><p>服务、显存、云服务密钥、环境自检与常用文件夹。</p></div>
+    </div>
+    <div class="cols even">
+      <div class="stack">
+        <div class="panel">
+          <h3>显存</h3>
+          <p>只会卸载 / 停止本程序启动、且队列空闲的 ComfyUI；其它软件占用的显存不会被结束。</p>
+          <div class="btn-row">
+            <button class="btn btn-ghost btn-sm" type="button" id="btn-vram-soft" onclick="releaseVram('soft')">🧹 释放显存（卸载模型）</button>
+            <button class="btn btn-ghost btn-sm" type="button" id="btn-vram-full" onclick="releaseVram('full')">⏏ 完全释放（停止 ComfyUI）</button>
+          </div>
+          <label class="check" title="窗口关闭约 20 秒或失联 3 分钟后，停止本程序启动的空闲 ComfyUI"><input type="checkbox" id="auto-release-vram" onchange="setAutoRelease(this.checked)">关闭窗口后自动释放显存</label>
+        </div>
+        <div class="panel">
+          <h3>Meshy 云服务 API Key</h3>
+          <div class="hint" style="margin-top:0">当前 Key：<strong id="meshy-key-masked-2">—</strong>。换新号时把 Meshy 控制台生成的 key 粘到这里保存即可（写入 meshy_config.json，页面不回显明文）。</div>
+          <input class="input-box" type="password" id="meshy-key-input" placeholder="msy_...">
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" type="button" onclick="saveMeshyKey()">保存并测试</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="testMeshyKey()">测试连接</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="clearMeshyKey()">清除 Key</button>
+          </div>
+          <div id="meshy-key-status" class="hint" style="margin:0"></div>
+        </div>
+        <div class="panel">
+          <h3>AnimChar 姿势捕捉账号</h3>
+          <div class="hint" style="margin-top:0">按顺序使用：剩余积分不够一次生成（每张 1 积分）的账号自动跳过，生成时报积分不足也会换下一个。密钥写入 animchar_config.json（不入库），页面只显示头尾几位。<span id="animchar-key-masked-2" hidden></span></div>
+          <div id="animchar-accounts" class="ac-list"></div>
+          <textarea class="input-box" id="animchar-key-input" rows="2" placeholder="粘贴新账号密钥，可一次粘贴多个（每行一个）" style="resize:vertical;-webkit-text-security:disc"></textarea>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" type="button" onclick="saveAnimcharKey()">添加账号</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="loadAnimcharAccounts()">↻ 刷新积分</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="clearAnimcharKey()">清除全部</button>
+          </div>
+          <div id="animchar-key-status" class="hint" style="margin:0"></div>
+        </div>
+      </div>
+      <div class="stack">
+        <div class="panel">
+          <h3>文件与环境</h3>
+          <div class="btn-row">
+            <button class="btn btn-ghost btn-sm" type="button" onclick="openDir('output')">📂 出图 / 3D 输出</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="openDir('print')">📂 打印成品</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="openDir('project')">📂 项目目录</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="openCmd()">⌨️ 命令行</button>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-ghost btn-sm" type="button" onclick="openDir('comfyui')">🌐 打开 ComfyUI 网页</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="checkEnv()">🔍 重新检测</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="runDoctor()">🩺 环境自检</button>
+            <button class="btn btn-ghost btn-sm" type="button" onclick="toggleHelp()">📖 命令参考</button>
+          </div>
+          <div class="help" id="help-section" style="display:none">
+            <strong>⚙️ 命令行参考（在项目目录执行）：</strong><br>
+            <code>python fig.py auto "描述"</code> — 全自动<br>
+            <code>python fig.py i2i "参考图.png" "提示词" --engine qwen --refs a.png b.png</code> — 图生图（带参考图）<br>
+            <code>python fig.py edit_image "图.png" "要求" --method local --mask m.png --refs a.png</code> — 局部重绘<br>
+            <code>python fig.py model 图.png --remesh-res 512 --smooth-iters 3 --faces 0</code> — 高精度 3D<br>
+            <code>python fig.py print 模型.glb --model-height 150 --base 0.05 --hollow 0.04</code> — 打印格式<br>
+            <code>python fig.py doctor</code> — 环境自检<br><br>
+            <strong>📦 输出位置：</strong> 出图 + 3D：<code>ComfyUI\output\</code> · 打印成品：见「📂 打印成品」
+          </div>
+        </div>
+        <div class="panel">
+          <h3>快捷键</h3>
+          <div class="kv">
+            <span>返回上一页 / 前进</span><span><code>Alt+←</code> <code>Alt+→</code></span>
+            <span>返回总览</span><span><code>Alt+Home</code></span>
+            <span>切换到第 N 个功能</span><span><code>Ctrl+1</code> … <code>Ctrl+9</code></span>
+            <span>展开 / 收起日志</span><span><code>Ctrl+`</code></span>
+            <span>关闭预览</span><span><code>Esc</code></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  </div><!-- /.content -->
+
+  <!-- ================= 底部：全局任务栏 + 日志 ================= -->
+  <div class="dock" id="dock">
+    <div class="dock-bar">
+      <div class="dock-state" id="dock-state"></div>
+      <span class="dock-name" id="dock-name">空闲</span>
+      <span id="job-status">选择功能后将执行真实任务</span>
+      <div class="progress"><div class="progress-fill" id="prog"></div></div>
+      <span class="dock-time" id="dock-time"></span>
+      <button class="btn btn-ghost btn-sm" type="button" id="dock-go" onclick="goToJobPage()" style="display:none">前往</button>
+      <button class="btn btn-ghost btn-sm" type="button" onclick="toggleDock()" id="dock-toggle">日志 ▴</button>
+    </div>
+    <div class="dock-drawer">
+      <div class="terminal-head">
+        <span>本地终端 · 实时输出</span>
+        <button class="btn btn-ghost btn-sm" style="margin-left:auto;padding:2px 9px" type="button" onclick="clearTerm()">清空</button>
+      </div>
+      <div class="terminal-body" id="term"><span class="info">[系统]</span> Figure AI 已加载。<br></div>
+    </div>
+  </div>
+</div><!-- /.main -->
+</div><!-- /.app -->
 
 <div id="preview-modal" onclick="if(event.target===this)closePreview()">
   <img id="preview-modal-img" alt="预览">
+  <div class="preview-side" onclick="event.stopPropagation()">
+    <h4>用这张图继续</h4>
+    <div class="pname" id="preview-name"></div>
+    <div class="grp">图 像</div>
+    <button class="btn btn-ghost btn-sm" type="button" onclick="sendTo('i2i')">🎨 设为图生图主图</button>
+    <button class="btn btn-ghost btn-sm" type="button" onclick="sendTo('edit')">✏️ 送去修图 / 扩图</button>
+    <button class="btn btn-ghost btn-sm" type="button" onclick="sendTo('desen')">🛡️ 去敏感化</button>
+    <div class="grp">3 D</div>
+    <button class="btn btn-ghost btn-sm" type="button" onclick="sendTo('multiview')">📐 作为多视图主图</button>
+    <button class="btn btn-primary btn-sm" type="button" onclick="sendTo('auto')">🚀 用它生成 STL</button>
+    <div class="grp">文 件</div>
+    <button class="btn btn-ghost btn-sm" type="button" onclick="revealPreview()">📂 在文件夹中显示</button>
+    <button class="btn btn-ghost btn-sm" type="button" onclick="closePreview()">关闭（Esc）</button>
+  </div>
 </div>
-
-<div class="footer">手办 AI 控制中心 · ComfyUI + Hunyuan3D + Qwen-Image-Edit + Ollama · 全程离线</div>
+<div id="toasts"></div>
 
 <script>
 const TERM = document.getElementById('term');
@@ -658,20 +1057,97 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 const API = location.pathname.replace(/\/$/, '');
 const hasBackend = location.protocol === 'http:' && /^\/[A-Za-z0-9_-]+$/.test(API);
 let previousOutput = '';
+let pollSequence = 0, appliedPoll = 0;
+let currentJob = '', finishedJob = '';
 async function callApi(path, data) {
-  if (!hasBackend) throw new Error('请双击桌面「手办AI」图标或项目目录里的 手办AI.exe 打开控制中心');
+  if (!hasBackend) throw new Error('请双击桌面「Figure AI」图标（Figure AI.exe）打开');
   const r = await fetch(API + path, data === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
   const result = await r.json();
-  if (!r.ok) throw new Error(result.error || `请求失败 ${r.status}`);
+  if (!r.ok) throw new Error(result.hint
+      ? `${result.error}\n💡 ${result.hint}`
+      : (result.error || `请求失败 ${r.status}`));
+  if (path === '/api/run' && result.job_id) {
+    currentJob = result.job_id;
+    appliedPoll = ++pollSequence;
+  }
   return result;
 }
 function safeLog(text) {
   const d = document.createElement('div'); d.textContent = text; TERM.appendChild(d); TERM.scrollTop = TERM.scrollHeight;
+  // 错误同时弹提示条：日志收起时用户也能看到
+  if (/^\[错误\]|失败/.test(text)) toast(text.replace(/^\[错误\]\s*/, ''), 'err');
+}
+
+function jobPreview(image, path, jobId, thumbnail=false) {
+  if (!path) return;
+  callApi('/api/edit_preview', {path, thumbnail}).then(result => {
+    if (currentJob === jobId && image.isConnected) {
+      image.src = result.image;
+      image.style.display = 'block';
+    }
+  }).catch(() => {});
+}
+
+function renderJob(state) {
+  const {job_id: id, mode, running, exit_code: code, artifacts = {}} = state;
+  const ok = code === 0;
+  if (mode === 'edit_image') {
+    const status = document.getElementById('edit-status');
+    if (running) { status.textContent = '正在修改图片…'; return; }
+    const path = artifacts.image?.result;
+    status.textContent = !ok ? '修改失败，请查看日志。' : path ? '已生成结果，请检查预览。' : '任务完成，未收到图片路径。';
+    if (ok && path) {
+      document.getElementById('edit-result-path').textContent = path;
+      jobPreview(document.getElementById('edit-result'), path, id);
+    }
+    const candidates = Object.entries(artifacts.candidate || {});
+    const grid = document.getElementById('edit-candidate-gallery');
+    grid.replaceChildren();
+    for (const [slot, file] of candidates) {
+      const card = document.createElement('div'), img = document.createElement('img'), label = document.createElement('span');
+      card.className = 'cand-item';
+      card.title = file;
+      const seed = state.candidate_seeds?.[slot];
+      label.textContent = '方案 ' + slot + (seed == null ? '' : '（seed ' + seed + '）');
+      card.append(img, label);
+      card.onclick = () => showPreview(file);
+      grid.append(card);
+      jobPreview(img, file, id, true);
+    }
+    document.getElementById('edit-candidate-status').textContent = candidates.length
+      ? '已生成 ' + (candidates.length + (path ? 1 : 0)) + ' 个方案。' : '';
+  } else if (mode === 'model_edit') {
+    if (running) { modelStatus('正在修改模型…'); return; }
+    const path = artifacts.model?.result;
+    modelStatus(!ok ? '模型修改失败，请查看日志。' : path ? '模型修改完成。' : '任务完成，未收到模型路径。');
+    if (ok && path) document.getElementById('model-result-path').textContent = path;
+    if (ok) {
+      const front = artifacts.preview?.front, img = document.getElementById('model-preview');
+      jobPreview(img, front, id);
+      img.onclick = () => { if (front) showPreview(front); };
+    }
+  } else if (mode === 'mv3d_build') {
+    if (running) { mvStatus('正在生成 3D 粗模…'); return; }
+    mvClayBusy = false;
+    mvGlb = ok ? artifacts.model?.result || '' : '';
+    mvStatus(!ok ? '建粗模失败，请查看日志。' : mvGlb ? '3D 粗模就绪，可以渲染各方位。' : '任务完成，未收到粗模路径。');
+    mvRender();
+  } else if (['multiview', 'mv3d_render', 'mv3d_repaint'].includes(mode)) {
+    if (running) { mvStatus('正在生成多视图…'); return; }
+    const views = Object.entries(artifacts.view || {});
+    for (const [view, path] of views) mvResults[view] = {path, ts: Date.now(), thumb: ''};
+    mvBusyView = '';
+    mvStatus(!ok ? '多视图任务失败，请查看日志。' : '已生成 ' + views.length + ' 张方位图。');
+    mvRender();
+  }
 }
 
 async function checkService() {
+  const sequence = ++pollSequence;
   try {
     const state = await callApi('/api/status');
+    if (sequence < appliedPoll) return;
+    appliedPoll = sequence;
     const ready = !!state.comfy;
     const qwenStatus = document.getElementById('qwen-weight-status');
     if (state.qwen_weights) {
@@ -684,8 +1160,9 @@ async function checkService() {
     document.getElementById('banner').className = 'service-banner ' + (ready ? 'running' : 'stopped');
     document.getElementById('banner-icon').textContent = ready ? '✅' : '❌';
     document.getElementById('banner-title').textContent = ready ? 'ComfyUI 运行中' : 'ComfyUI 未启动';
-    document.getElementById('banner-desc').textContent = ready ? `v${state.comfy.system.comfyui_version} · ${state.comfy.devices?.[0]?.name || ''}` : '请关闭页面后双击「手办AI」重新启动';
-    const btn=document.getElementById('banner-btn'); btn.style.display=ready ? 'block':'none'; btn.textContent='打开 ComfyUI'; btn.onclick=()=>window.open('http://127.0.0.1:8188/','_blank');
+    document.getElementById('banner-desc').textContent = ready ? `v${state.comfy.system.comfyui_version} · ${state.comfy.devices?.[0]?.name || ''}` : '可点击启动 ComfyUI，首次加载可能需要约一分钟';
+    const btn=document.getElementById('banner-btn'); btn.style.display='block'; btn.textContent=ready?'打开 ComfyUI':'启动 ComfyUI'; btn.onclick=ready?()=>openDir('comfyui'):startComfyUI;
+    onServiceState(state);
     document.getElementById('dot-comfy').className='dot '+(ready?'ok':'err');
     document.getElementById('st-comfy').textContent=ready?'运行中':'未启动';
     document.getElementById('dot-ollama').className='dot '+(state.ollama?'ok':'err');
@@ -693,182 +1170,51 @@ async function checkService() {
     if (state.output !== undefined && state.output !== previousOutput) {
       TERM.textContent = state.output; TERM.scrollTop=TERM.scrollHeight; previousOutput=state.output;
     }
-    if (state.mode === 'edit_image') {
-      const editStatus = document.getElementById('edit-status');
-      const resultImg = document.getElementById('edit-result');
-      if (state.running) editStatus.textContent = 'Qwen 正在修改，结果会保存到出图/3D输出。';
-      else if (state.exit_code === 0) {
-        editStatus.textContent = '已生成结果，请检查下方预览（原图不会被覆盖）。';
-        const lines = (state.output || '').split(/\r?\n/).filter(line => line.includes('编辑结果'));
-        const line = lines[lines.length - 1] || '';
-        const mark = line.lastIndexOf('编辑结果');
-        const resultPath = mark >= 0 ? line.slice(mark).replace(/^编辑结果[:：]\s*/, '').trim() : '';
-        if (resultPath && resultImg.dataset.path !== resultPath) {
-          resultImg.dataset.path = resultPath;
-          document.getElementById('edit-result-path').textContent = resultPath;
-          callApi('/api/edit_preview', {path: resultPath}).then(result => {
-            resultImg.src = result.image; resultImg.style.display = 'block';
-          }).catch(() => {});
-        }
-        // 解析多方案候选
-        const candLines = (state.output || '').split(/\r?\n/).filter(l => l.includes('[候选 '));
-        if (candLines.length && (state.output || '').length !== window.__editCandLen) {
-          window.__editCandLen = (state.output || '').length;
-          const grid = document.getElementById('edit-candidate-gallery');
-          grid.innerHTML = '';
-          let n = 0;
-          for (const line of candLines) {
-            const m = /\[候选\s*(\d+)\]\s*seed=(\d+)\s+(.+)$/.exec(line.trim());
-            if (!m) continue;
-            const idx = m[1], seed = m[2], candPath = m[3].trim();
-            if (!candPath) continue;
-            const item = document.createElement('div');
-            item.className = 'cand-item';
-            item.title = '点击查看：' + candPath;
-            const im = document.createElement('img');
-            callApi('/api/edit_preview', {path: candPath}).then(r => { im.src = r.image; }).catch(() => {});
-            const cap = document.createElement('span');
-            cap.textContent = `方案 ${idx}（seed ${seed}）`;
-            item.append(im, cap);
-            item.onclick = () => { showPreview(candPath); };
-            grid.appendChild(item);
-            n++;
-          }
-          if (n) document.getElementById('edit-candidate-status').textContent = `已生成 ${n + 1} 个方案（含结果图），点缩略图看大图；满意的那张可到输出目录取。`;
-        } else if (!candLines.length && (state.output || '').length !== window.__editCandLen) {
-          window.__editCandLen = (state.output || '').length;
-          document.getElementById('edit-candidate-gallery').innerHTML = '';
-          document.getElementById('edit-candidate-status').textContent = '';
-        }
-      }
-      else if (state.exit_code !== null) editStatus.textContent = '修改失败，请查看日志。';
-    }
-    if (state.mode === 'mv3d_build') {
-      const out = state.output || '';
-      if (state.running) { mvStatus('正在生成 3D 粗模……'); }
-      else if (out.length !== mvLastOutLen) {
-        mvLastOutLen = out.length;
-        const m = /粗模[:：]\s*(.+)$/m.exec(out);
-        mvClayBusy = false;
-        if (state.exit_code === 0 && m) {
-          mvGlb = m[1].trim();
-          mvStatus('3D 粗模就绪！现在可以逐张点「📸 渲染」（几秒一张），或勾选多张批量渲染。');
-        } else if (state.exit_code === 0) {
-          mvStatus('粗模完成但没解析到路径，请查看日志。');
-        } else { mvStatus('建粗模失败，请查看日志。'); }
-        mvRender();
-      }
-    }
-    if (state.mode === 'mv3d_render') {
-      const out = state.output || '';
-      if (state.running) { mvStatus('正在渲染多视图……'); }
-      else if (out.length !== mvLastOutLen) {
-        mvLastOutLen = out.length;
-        const lines = out.split(/\r?\n/).filter(l => l.includes('多视图结果'));
-        let got = 0;
-        for (const line of lines) {
-          const mark = line.lastIndexOf('多视图结果');
-          const rest = line.slice(mark).replace(/^多视图结果[:：]\s*/, '');
-          const idx = rest.indexOf(':');
-          if (idx > 0) {
-            const view = rest.slice(0, idx).trim(); const path = rest.slice(idx + 1).trim();
-            if (MV_VIEWS.some(v => v.key === view) && path) { mvResults[view] = {path, ts: Date.now(), thumb: ''}; got++; }
-          }
-        }
-        mvBusyView = '';
-        if (state.exit_code === 0) { mvStatus(got ? `渲染完成 ${got} 张（同一 3D 模型，姿势不变）。` : '渲染完成但没有解析到结果，请查看日志。'); mvRender(); }
-        else { mvStatus('渲染失败，请查看日志。'); mvRender(); }
-      }
-    }
-    if (state.mode === 'mv3d_repaint') {
-      const out = state.output || '';
-      if (state.running) { mvStatus('正在给定格图上色（姿势锁定）……'); }
-      else if (out.length !== mvLastOutLen) {
-        mvLastOutLen = out.length;
-        const lines = out.split(/\r?\n/).filter(l => l.includes('多视图结果'));
-        let got = 0;
-        for (const line of lines) {
-          const mark = line.lastIndexOf('多视图结果');
-          const rest = line.slice(mark).replace(/^多视图结果[:：]\s*/, '');
-          const idx = rest.indexOf(':');
-          if (idx > 0) {
-            const view = rest.slice(0, idx).trim(); const path = rest.slice(idx + 1).trim();
-            if (MV_VIEWS.some(v => v.key === view) && path) { mvResults[view] = {path, ts: Date.now(), thumb: ''}; got++; }
-          }
-        }
-        mvBusyView = '';
-        if (state.exit_code === 0) { mvStatus(got ? `上色完成 ${got} 张（姿势与原图一致，角色设定来自原图）。` : '上色完成但没有解析到结果，请查看日志。'); mvRender(); }
-        else { mvStatus('上色失败，请查看日志。'); mvRender(); }
-      }
-    }
-    if (state.mode === 'model_edit') {
-      const out = state.output || '';
-      const statusEl = document.getElementById('model-edit-status');
-      if (state.running) statusEl.textContent = '模型修改中……请等待（外观约 1~3 分钟；几何重建约 2~5 分钟）';
-      else if (state.exit_code === 0) {
-        const m = /模型修改结果[:：]\s*(.+)$/m.exec(out);
-        const pv = /模型修改预览[:：]\s*front[:：]\s*(.+)$/m.exec(out);
-        if (m) {
-          statusEl.textContent = '模型修改完成。';
-          document.getElementById('model-result-path').textContent = m[1].trim();
-        } else statusEl.textContent = '完成但没有解析到结果路径，请查看日志。';
-        if (pv) {
-          const img = document.getElementById('model-preview');
-          callApi('/api/edit_preview', {path: pv[1].trim()}).then(r => {
-            img.src = r.image; img.style.display = 'block';
-          }).catch(() => {});
-        }
-      } else if (state.exit_code !== null) statusEl.textContent = '模型修改失败，请查看日志。';
-    }
-    if (state.mode === 'multiview') {
-      const out = state.output || '';
-      if (state.running) {
-        mvStatus('多视图生成中……（每张约 1~3 分钟）');
-      } else if (out.length !== mvLastOutLen) {
-        mvLastOutLen = out.length;
-        const lines = out.split(/\r?\n/).filter(line => line.includes('多视图结果'));
-        let got = 0;
-        for (const line of lines) {
-          const mark = line.lastIndexOf('多视图结果');
-          const rest = line.slice(mark).replace(/^多视图结果[:：]\s*/, '');
-          const idx = rest.indexOf(':');
-          if (idx > 0) {
-            const view = rest.slice(0, idx).trim();
-            const path = rest.slice(idx + 1).trim();
-            if (MV_VIEWS.some(v => v.key === view) && path) { mvResults[view] = {path, ts: Date.now(), thumb: ''}; got++; }
-          }
-        }
-        mvBusyView = '';
-        if (state.exit_code === 0) {
-          mvStatus(got ? `已完成 ${got} 张；可单张修改/重生成，或勾选多张批量重生成。` : '任务完成但没有解析到结果，请查看日志。');
-          if (got) mvRender(); else mvRender();
-        } else if (state.exit_code !== null) {
-          mvStatus('生成失败，请查看日志。');
-          mvRender();
+    if (state.job_id) {
+      currentJob = state.job_id;
+      if (state.running || finishedJob !== state.job_id) {
+        renderJob(state);
+        if (!state.running) {
+          finishedJob = state.job_id;
+          if (state.exit_code === 0) loadRecentOutputs(true);
         }
       }
     }
     if (state.mode && !state.running && state.exit_code !== null) {
       document.getElementById('job-status').textContent = state.exit_code === 0 ? (state.mode === 'image_print' ? '文件已保存到“打印成品”；请检查3D预览，人物形状可能不完整' : '任务完成（请检查输出文件）') : `任务失败（退出码 ${state.exit_code}），请查看日志`;
       setProg(state.exit_code === 0 ? 100 : 0);
-      if (state.exit_code === 0) loadRecentOutputs(false);
-    } else if(state.running) { document.getElementById('job-status').textContent='任务运行中，详细进度见日志'; }
+    } else if(state.running) {
+      document.getElementById('job-status').textContent = state.progress
+        ? `运行中 ${state.progress.pct}% · ${state.progress.stage} · 可以切换到其它页面，任务不会中断`
+        : '运行中 · 可以切换到其它页面，任务不会中断';
+      if (state.progress) setProg(state.progress.pct);   // [FIG_PROGRESS] 驱动真实进度条；无进度时保持原样
+    }
+    if (state.job_id) onJobState(state);
     return ready;
   } catch(e) {
+    if (sequence < appliedPoll) return;
+    appliedPoll = sequence;
     document.getElementById('banner').className='service-banner stopped';
     document.getElementById('banner-icon').textContent='❌';
-    document.getElementById('banner-title').textContent='请通过启动器打开';
+    document.getElementById('banner-title').textContent='控制服务未连接';
     document.getElementById('banner-desc').textContent=e.message;
     return false;
   }
 }
-async function checkOllama() {}
+let comfyStarting = false;
 async function startComfyUI() {
-  if (!hasBackend) { safeLog('请双击桌面「手办AI」图标启动。'); return; }
+  if (!hasBackend) { safeLog('请双击桌面「Figure AI」图标启动。'); return; }
+  if (comfyStarting) return;
+  comfyStarting = true;
+  const btn = document.getElementById('banner-btn');
+  btn.disabled = true; btn.textContent = '启动中…';
+  toast('正在启动 ComfyUI，首次加载约需一分钟…');
   try {
     const r = await callApi('/api/start_comfyui', {});
-    safeLog(r.started ? '[*] 正在后台启动 ComfyUI，约 30~60 秒后就绪…' : '[*] ComfyUI 已在运行');
+    safeLog(r.started ? '[*] ComfyUI 已启动并就绪' : '[*] ComfyUI 已在运行');
+    toast('ComfyUI 已就绪', 'ok');
   } catch (e) { safeLog('启动 ComfyUI 失败: ' + e.message); }
+  finally { comfyStarting = false; btn.disabled = false; checkService(); }
 }
 async function checkEnv() { await checkService(); }
 
@@ -945,9 +1291,7 @@ async function selectI2IImage() {
   try {
     const choice = await callApi('/api/pick', {kind:'image'});
     if (!choice.path) return false;
-    i2iImage = choice.path; ++captionRevision; captionBusy = false; captionReady = false;
-    document.getElementById('i2i-image-label').textContent = i2iImage;
-    document.getElementById('auto-ref-label').textContent = i2iImage;
+    setI2IImage(choice.path);
     if (document.getElementById('i2i-auto').checked) await captionI2IImage();
     else document.getElementById('i2i-caption-status').textContent = '图片已选择；请填写提示词。';
     return true;
@@ -1029,36 +1373,172 @@ async function runTask(mode) {
     await checkService();
   } catch(e) { safeLog('[错误] '+e.message); document.getElementById('job-status').textContent=e.message; }
 }
-async function runAuto(){
+// ---------- 服装解算 ----------
+let gmBody = '', gmArt = [];
+async function gmPickBody(){
+  try { const c = await callApi('/api/pick', {kind:'body'}); if (!c.path) return;
+    gmBody = c.path; document.getElementById('gm-body-label').textContent = c.path;
+  } catch(e) { safeLog('[错误] '+e.message); }
+}
+async function gmPickArt(){
+  try { const c = await callApi('/api/pick', {kind:'image', multiple:true}); if (!c.paths || !c.paths.length) return;
+    gmArt = c.paths; document.getElementById('gm-art-label').textContent = gmArt.length + ' 张：' + gmArt.map(p => p.split(/[\\/]/).pop()).join('、');
+  } catch(e) { safeLog('[错误] '+e.message); }
+}
+async function gmLoadPoses(){
+  try { const r = await callApi('/api/garment_poses', {}); const sel = document.getElementById('gm-pose');
+    (r.poses || []).forEach(p => { const o = document.createElement('option'); o.value = p; o.textContent = p; sel.appendChild(o); });
+  } catch(e) { /* 没有服装环境时静默 */ }
+}
+async function runGarment(){
   try {
-    if (!i2iImage && !await selectI2IImage()) return;
-    const data={mode:'image_print', path:i2iImage, height:document.getElementById('height').value, base:document.getElementById('base').value, hollow:document.getElementById('hollow').value, octree:document.getElementById('octree-res').value, engine3d:document.getElementById('engine3d').value, meshy_geometry:document.getElementById('meshy-geometry').value, meshy_desensitize:document.getElementById('meshy-desens').checked};
-    await callApi('/api/run',data);
-    previousOutput=''; clearTerm(); setProg(5);
-    document.getElementById('job-status').textContent='正在使用所选主图生成3D，STL 将保存到“打印成品”';
+    if (!gmBody) throw new Error('请先选择素体');
+    if (!gmArt.length) throw new Error('请先选择角色立绘');
+    await callApi('/api/run', {mode:'garment', path:gmBody, art:gmArt, pose:document.getElementById('gm-pose').value,
+      height:document.getElementById('gm-height').value, name:document.getElementById('gm-name').value});
+    previousOutput=''; clearTerm(); setProg(5); document.getElementById('job-status').textContent='服装解算已启动（约 15~40 分钟），进度见下方日志';
     await checkService();
   } catch(e) { safeLog('[错误] '+e.message); document.getElementById('job-status').textContent=e.message; }
 }
-async function runMeshySTL(){
+setTimeout(gmLoadPoses, 300);
+
+// ---------- 姿势捕捉（AnimChar 云端识别 + 本地 Blender 套用） ----------
+let poseImage = '', poseGlb = '', poseMesh = '', poseOrder = '';
+const baseName = p => p.split(/[\\/]/).pop();
+async function posePick(kind, setter, labelId) {
+  try { const c = await callApi('/api/pick', {kind}); if (!c.path) return;
+    setter(c.path); document.getElementById(labelId).textContent = c.path;
+  } catch(e) { safeLog('[错误] '+e.message); }
+}
+function posePickImage() { posePick('image', p => { poseImage = p; poseGlb = ''; document.getElementById('pose-glb-label').textContent = '未选择'; }, 'pose-image-label'); }
+function posePickGlb()   { posePick('pose', p => { poseGlb = p; }, 'pose-glb-label'); }
+function posePickMesh()  { posePick('character', p => { poseMesh = p; }, 'pose-mesh-label'); }
+function posePickOrder() { posePick('character', p => {
+  if (!/\.obj$/i.test(p)) { safeLog('[错误] 顶点顺序参考须为 .obj'); throw new Error('须为 .obj'); }
+  poseOrder = p; }, 'pose-order-label'); }
+function poseOpenDir() { openDir('pose'); }
+async function runPose() {
   try {
-    if (!i2iImage && !await selectI2IImage()) return;
-    document.getElementById('engine3d').value = 'meshy'; onEngineChange();
-    document.getElementById('meshy-desens').checked = true;
-    const data = {
-      mode:'image_print', path:i2iImage,
-      height:document.getElementById('height').value,
-      base:document.getElementById('base').value,
-      hollow:document.getElementById('hollow').value,
-      octree:document.getElementById('octree-res').value,
-      engine3d:'meshy',
-      meshy_geometry:document.getElementById('meshy-geometry').value,
-      meshy_desensitize:true
-    };
-    await callApi('/api/run', data);
+    if (!poseImage && !poseGlb) throw new Error('请先选择参考图或已有姿势文件');
+    await callApi('/api/run', {mode:'pose', image:poseImage, pose_glb:poseGlb, mesh:poseMesh, order_ref:poseOrder,
+      standard: document.getElementById('pose-kind').value === 'standard',
+      optimize: document.getElementById('pose-optimize').checked,
+      rotate_z: document.getElementById('pose-rot').value, name: document.getElementById('pose-name').value,
+      upright: document.getElementById('pose-upright').checked});
     previousOutput=''; clearTerm(); setProg(5);
-    document.getElementById('job-status').textContent='☁️ Meshy 云端：脱敏过审 → 生成 3D → 还原贴图 → 转 STL，约 2~5 分钟';
+    document.getElementById('job-status').textContent = poseGlb ? '正在本地套用姿势，进度见下方日志' : '已提交 AnimChar 云端识别，进度见下方日志';
     await checkService();
   } catch(e) { safeLog('[错误] '+e.message); document.getElementById('job-status').textContent=e.message; }
+}
+
+/* ================= AnimChar API Key 设置 ================= */
+async function loadAnimcharKeyInfo() {
+  try {
+    const r = await callApi('/api/animchar_config');
+    const text = r.has_key ? (r.masked + (r.source === 'env' ? '（环境变量）' : '')) : '未配置';
+    for (const id of ['animchar-key-masked', 'animchar-key-masked-2']) document.getElementById(id).textContent = text;
+  } catch (e) { /* 老服务没有该接口 */ }
+}
+/* 每个账号的实时积分：进入「姿势捕捉」或「系统与设置」时查询，停留期间每 30 秒刷新，任务结束后也刷新 */
+let acLoading = false, acLastJob = '';
+function renderAccounts(el, data, compact) {
+  el.replaceChildren();
+  if (!data.accounts.length) { el.textContent = '还没有账号'; return; }
+  const cost = data.cost || 1;
+  let current = data.accounts.findIndex(a => (a.credits || 0) >= cost);
+  data.accounts.forEach((a, i) => {
+    const row = document.createElement('div'); row.className = 'ac-row' + (i === current ? ' ac-cur' : '') + ((a.credits || 0) < cost ? ' ac-empty' : '');
+    const name = document.createElement('span'); name.className = 'ac-name';
+    name.textContent = '#' + a.order + ' ' + a.masked + (a.source === 'env' ? '（环境变量）' : '') + (i === current ? ' ← 下次使用' : '');
+    const val = document.createElement('span'); val.className = 'ac-val';
+    if (a.error) { val.textContent = '查询失败'; val.title = a.error; }
+    else {
+      val.textContent = a.credits + ' 积分';
+      if (!compact && a.expires && a.expires.length) val.title = a.expires.map(x => x.credits + ' 积分 ' + x.at + ' 过期').join('\n');
+    }
+    row.append(name, val);
+    if (!compact && a.index >= 0) {
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'btn btn-ghost btn-sm ac-del'; del.textContent = '删除';
+      del.onclick = () => removeAnimcharKey(a.index, a.masked); row.append(del);
+    }
+    el.append(row);
+  });
+  const sum = document.createElement('div'); sum.className = 'ac-sum';
+  sum.textContent = '合计 ' + data.total + ' 积分（约 ' + Math.floor(data.total / cost) + ' 张）· ' + new Date().toLocaleTimeString() + ' 更新';
+  el.append(sum);
+}
+async function loadAnimcharAccounts() {
+  if (acLoading) return; acLoading = true;
+  const els = [document.getElementById('animchar-accounts'), document.getElementById('animchar-accounts-pose')];
+  try {
+    const r = await callApi('/api/animchar_accounts');
+    renderAccounts(els[0], r, false); renderAccounts(els[1], r, true);
+  } catch (e) { els.forEach(el => { if (el && !el.childElementCount) el.textContent = '积分查询失败：' + e.message; }); }
+  finally { acLoading = false; }
+}
+async function saveAnimcharKey() {
+  const input = document.getElementById('animchar-key-input');
+  const status = document.getElementById('animchar-key-status');
+  const keys = input.value.trim();
+  if (!keys) { status.textContent = '请先粘贴密钥'; return; }
+  status.textContent = '正在添加…';
+  try {
+    const r = await callApi('/api/animchar_config', {action: 'add', api_key: keys});
+    input.value = '';
+    status.textContent = '新增 ' + r.added + ' 个账号' + (r.skipped ? '，' + r.skipped + ' 个重复已忽略' : '') + '，共 ' + r.count + ' 个。';
+    await loadAnimcharKeyInfo(); await loadAnimcharAccounts();
+  } catch (e) { status.textContent = '添加失败：' + e.message; }
+}
+async function removeAnimcharKey(index, masked) {
+  if (!confirm('删除账号 ' + masked + '？')) return;
+  try { await callApi('/api/animchar_config', {action: 'remove', index});
+    await loadAnimcharKeyInfo(); await loadAnimcharAccounts();
+  } catch (e) { document.getElementById('animchar-key-status').textContent = '删除失败：' + e.message; }
+}
+async function clearAnimcharKey() {
+  if (!confirm('清除全部 AnimChar 账号？')) return;
+  try { await callApi('/api/animchar_config', {action: 'clear'});
+    document.getElementById('animchar-key-status').textContent = '已清除。'; await loadAnimcharKeyInfo(); await loadAnimcharAccounts();
+  } catch (e) { document.getElementById('animchar-key-status').textContent = '清除失败：' + e.message; }
+}
+function animcharVisible() { return (currentPage === 'pose' || currentPage === 'settings') && !document.hidden; }
+window.addEventListener('hashchange', () => setTimeout(() => { if (animcharVisible()) loadAnimcharAccounts(); }, 50));
+setInterval(async () => {
+  if (!animcharVisible()) return;
+  loadAnimcharAccounts();
+}, 30000);
+setInterval(async () => {   // 姿势任务刚结束时立刻刷新积分
+  try { const s = await callApi('/api/status');
+    const tag = s.mode === 'pose' && !s.running ? (s.job_id || 'done') : '';
+    if (tag && tag !== acLastJob) { acLastJob = tag; if (animcharVisible()) loadAnimcharAccounts(); }
+  } catch (e) { /* 服务未就绪 */ }
+}, 5000);
+setTimeout(() => { loadAnimcharKeyInfo(); if (animcharVisible()) loadAnimcharAccounts(); }, 400);
+
+/* 生成 STL：参考图优先用本页所选，其次沿用图生图主图 */
+function printParams() {
+  const v = id => document.getElementById(id).value;
+  return {height: v('height'), base: v('base'), hollow: v('hollow'), octree: v('octree-res'),
+          engine3d: v('engine3d'), meshy_geometry: v('meshy-geometry'),
+          meshy_desensitize: document.getElementById('meshy-desens').checked};
+}
+async function startImagePrint(overrides, statusText) {
+  try {
+    if (!autoImage && !i2iImage && !await selectAutoImage()) return;
+    await callApi('/api/run', {mode: 'image_print', path: autoImage || i2iImage, ...printParams(), ...overrides});
+    previousOutput=''; clearTerm(); setProg(5);
+    document.getElementById('job-status').textContent = statusText;
+    await checkService();
+  } catch(e) { safeLog('[错误] '+e.message); document.getElementById('job-status').textContent=e.message; }
+}
+function runAuto() {
+  return startImagePrint({}, '正在使用所选参考图生成 3D，STL 将保存到“打印成品”');
+}
+function runMeshySTL() {
+  document.getElementById('engine3d').value = 'meshy'; onEngineChange();
+  document.getElementById('meshy-desens').checked = true;
+  return startImagePrint({engine3d: 'meshy', meshy_desensitize: true},
+                         '☁️ Meshy 云端：脱敏过审 → 生成 3D → 还原贴图 → 转 STL，约 2~5 分钟');
 }
 function runImg(){return runTask('img')}
 function runI2I(){return runTask('i2i')}
@@ -1164,6 +1644,7 @@ async function loadEditSource(path) {
     img.style.display='block';
     const canvas=document.getElementById('edit-mask-canvas');canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;
     resetEditMask();editImage=path;document.getElementById('edit-image-label').textContent=path;
+    document.getElementById('edit-thumb').replaceChildren(Object.assign(document.createElement('img'),{src:preview.image,alt:''}));
     if(window.CompletionEditor && document.getElementById('edit-completion').open && window.CompletionEditor.getState().source!==path)
       await window.CompletionEditor.setSource(path);
 }
@@ -1242,7 +1723,7 @@ async function runEditImage() {
 async function pickDesensitizeImage() {
   try {
     const choice = await callApi('/api/pick', {kind: 'image'});
-    if (choice.path) document.getElementById('desen-input').value = choice.path;
+    if (choice.path) setDesenImage(choice.path);
   } catch(e) { safeLog('[错误] '+e.message); }
 }
 async function runDesensitize() {
@@ -1273,15 +1754,11 @@ function toggleHelp() {
 }
 
 /* ================= Meshy API Key 设置 ================= */
-function toggleMeshyKey() {
-  const panel = document.getElementById('meshy-key-panel');
-  panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
-}
 async function loadMeshyKeyInfo() {
   try {
     const r = await callApi('/api/meshy_config');
-    const el = document.getElementById('meshy-key-masked');
-    if (el) el.textContent = r.has_key ? (r.masked + (r.source === 'env' ? '（环境变量）' : '')) : '未配置';
+    const text = r.has_key ? (r.masked + (r.source === 'env' ? '（环境变量）' : '')) : '未配置';
+    for (const id of ['meshy-key-masked', 'meshy-key-masked-2']) document.getElementById(id).textContent = text;
   } catch (e) { /* 老服务没有该接口 */ }
 }
 async function testMeshyKey() {
@@ -1393,7 +1870,6 @@ let mvResults = {};
 let mvSel = new Set();
 let mvExtras = {};
 let mvBusyView = '';
-let mvLastOutLen = -1;
 let mvClay = {};          // 旧灰模路径（保留兼容）
 let mvClayBusy = false;
 let mvGlb = '';           // 当前 3D 粗模路径
@@ -1471,8 +1947,7 @@ async function mvPickMain() {
   try {
     const c = await callApi('/api/pick', {kind:'image'});
     if (!c.path) return;
-    mvMain = c.path;
-    document.getElementById('mv-main-label').textContent = mvMain;
+    setMvMain(c.path);
     mvStatus('主图已选择，可以点每张图的「▶️ 生成」。');
   } catch(e) { mvStatus('选择失败：' + e.message); }
 }
@@ -1495,7 +1970,6 @@ async function mvGenerate(views) {
     const useRefs = document.getElementById('mv-use-refs').checked;
     const refs = useRefs ? mvExistingRefs(views) : [];
     mvBusyView = views.length === 1 ? views[0] : '';
-    mvLastOutLen = -1;
     mvStatus(`正在生成 ${views.length} 张（${views.map(mvViewLabel).join('、')}）……单张约 1~3 分钟`);
     mvRender();
     await callApi('/api/run', {mode:'multiview', path:mvMain, views, prompt, extra, refs});
@@ -1511,7 +1985,7 @@ async function mvBuildModel() {
   try {
     if (!mvMain) { await mvPickMain(); if (!mvMain) return; }
     const engine = document.getElementById('mv-build-engine').value;
-    mvClayBusy = true; mvLastOutLen = -1;
+    mvClayBusy = true;
     mvStatus(engine === 'meshy'
       ? '正在 Meshy 生成带贴图 3D（约 30 积分，1~2 分钟）……'
       : '正在用原图建 3D 粗模（约 30~60 秒）……');
@@ -1534,7 +2008,6 @@ async function mvRenderViews(views) {
     if (!mvGlb) { mvStatus('请先点「🧊 ① 生成 3D 粗模」。'); return; }
     if (!views || !views.length) { mvStatus('请先勾选要渲染的方位'); return; }
     mvBusyView = views.length === 1 ? views[0] : '';
-    mvLastOutLen = -1;
     mvStatus(`正在渲染 ${views.length} 张（同一个 3D 模型，姿势不变）……每张几秒`);
     mvRender();
     await callApi('/api/run', {mode:'mv3d_render', glb: mvGlb, views});
@@ -1547,35 +2020,66 @@ function mvRunSelected() { if (mvMode() === 'mv3d') mvRenderViews([...mvSel]); e
 
 /* ================= 最近输出画廊 ================= */
 let lastRecentLoad = 0;
+let recentRequest = 0;
 async function loadRecentOutputs(force) {
   if (!hasBackend) return;
   if (!force && Date.now() - lastRecentLoad < 15000) return;
   lastRecentLoad = Date.now();
+  const request = ++recentRequest;
   try {
     const res = await callApi('/api/outputs');
+    if (request !== recentRequest) return;
     const grid = document.getElementById('recent-grid');
-    const files = (res.files || []).slice(0, 12);
-    grid.innerHTML = '';
-    for (const f of files) {
+    const files = (res.files || []).slice(0, 24);
+    const existing = new Map(Array.from(grid.children, card => [card.title, card]));
+    const cards = files.map(f => {
+      const version = String(f.version ?? f.mtime);
+      const cached = existing.get(f.path);
+      if (cached && cached.dataset.version === version) return cached;
       const wrap = document.createElement('div');
       wrap.className = 'thumb'; wrap.title = f.path;
+      wrap.dataset.version = version;
       const img = document.createElement('img');
-      callApi('/api/edit_preview', {path: f.path}).then(r => { img.src = r.image; }).catch(() => {});
+      img.alt = f.name;
+      callApi('/api/edit_preview', {path: f.path, thumbnail: true})
+        .then(r => { img.src = r.image; })
+        .catch(() => { delete wrap.dataset.version; });
       const cap = document.createElement('span');
       cap.textContent = f.name;
       wrap.append(img, cap);
       wrap.onclick = () => showPreview(f.path);
-      grid.appendChild(wrap);
+      return wrap;
+    });
+    if (cards.length !== grid.children.length || cards.some((card, i) => card !== grid.children[i])) {
+      grid.replaceChildren(...cards);
     }
     document.getElementById('recent-empty').style.display = files.length ? 'none' : 'block';
+    renderHomeRecent(cards.slice(0, 8));
   } catch (e) { /* 忽略：老版本控制服务没有该接口 */ }
 }
+/* 总览页「最近作品」：复用作品库卡片已加载的缩略图，不重复请求 */
+function renderHomeRecent(cards) {
+  const strip = document.getElementById('home-recent');
+  strip.replaceChildren(...cards.map(card => {
+    const src = card.querySelector('img'), wrap = document.createElement('div'), img = document.createElement('img');
+    wrap.className = 'thumb'; wrap.title = card.title; wrap.onclick = card.onclick;
+    if (src.src) img.src = src.src; else src.addEventListener('load', () => { img.src = src.src; }, {once: true});
+    wrap.append(img, document.createElement('span'));
+    return wrap;
+  }));
+  document.getElementById('home-recent-empty').style.display = cards.length ? 'none' : 'block';
+}
+let modalRequest = 0, previewPath = '';
 function showPreview(path) {
+  const request = ++modalRequest;
+  previewPath = path;
+  document.getElementById('preview-name').textContent = path;
   const modal = document.getElementById('preview-modal');
   const img = document.getElementById('preview-modal-img');
-  callApi('/api/edit_preview', {path}).then(r => { img.src = r.image; modal.style.display = 'flex'; }).catch(() => {});
+  callApi('/api/edit_preview', {path}).then(r => { if (request === modalRequest) { img.src = r.image; modal.style.display = 'flex'; } }).catch(() => {});
 }
 function closePreview() {
+  ++modalRequest;
   const modal = document.getElementById('preview-modal');
   modal.style.display = 'none';
   document.getElementById('preview-modal-img').removeAttribute('src');
@@ -1586,6 +2090,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closePreview
 function onEngineChange() {
   const engine = document.getElementById('engine3d').value;
   const meshy = engine !== 'hunyuan';
+  if (meshy) loadMeshyBalance();
   document.getElementById('meshy-geometry-wrap').style.display = meshy ? 'block' : 'none';
   const geo = document.getElementById('meshy-geometry');
   for (const opt of geo.options) {
@@ -1602,7 +2107,7 @@ function onEngineChange() {
     : engine === 'meshy'
     ? '☁️ Meshy 云：约 20 积分/次（Ultra +5）。勾选上面「敏感内容模式」会先脱敏过审、生成后本地还原敏感贴图。'
     : engine === 'auto'
-      ? '自动：先跑本地 Hunyuan3D（免费），失败/异常才自动调 Meshy（不浪费积分）。'
+      ? '自动：先跑本地 Hunyuan3D（免费），本地失败时会上传至 Meshy 并消耗积分。'
       : '本地 Hunyuan3D：免费、离线；建议 3D 精度选「极致(512)」，但仍受单视角信息限制。';
 }
 async function loadMeshyBalance() {
@@ -1617,6 +2122,7 @@ async function loadMeshyBalance() {
 }
 
 /* ================= 显存：读数 / 一键释放 / 关页面自动释放 ================= */
+const heartbeatTab = crypto.randomUUID();
 let autoReleaseOnClose = true;
 try { autoReleaseOnClose = localStorage.getItem('fig.autoReleaseVram') !== '0'; } catch (e) {}
 document.getElementById('auto-release-vram').checked = autoReleaseOnClose;
@@ -1633,6 +2139,7 @@ async function refreshGpu() {
     if (!g) { el.textContent = '无法读取'; dot.className = 'dot'; return; }
     const ratio = g.used_mb / g.total_mb;
     el.textContent = `${(g.used_mb / 1024).toFixed(1)} / ${(g.total_mb / 1024).toFixed(0)} GB`;
+    document.getElementById('home-gpu').textContent = el.textContent + '（' + Math.round(ratio * 100) + '%）';
     el.title = (g.processes || []).map(p => `${p.name} (PID ${p.pid})${p.used_mb != null ? ' ' + p.used_mb + 'MB' : ''}`).join('\n') || '没有进程占用显存';
     dot.className = 'dot ' + (ratio > 0.8 ? 'err' : 'ok');
   } catch (e) { el.textContent = '无法读取'; }
@@ -1652,13 +2159,13 @@ async function releaseVram(mode) {
   btns.forEach(b => b.disabled = false);
   refreshGpu(); checkService();
 }
-function sendHeartbeat() { callApi('/api/heartbeat?auto=' + (autoReleaseOnClose ? '1' : '0')).catch(() => {}); }
+function sendHeartbeat() { callApi('/api/heartbeat?tab=' + heartbeatTab + '&auto=' + (autoReleaseOnClose ? '1' : '0')).catch(() => {}); }
 // 关闭/刷新页面时通知后端；刷新后的新页面会马上发心跳，后端据此取消释放。
 window.addEventListener('pagehide', () => {
   if (!hasBackend) return;
   try {
     fetch(API + '/api/page_closed', {method: 'POST', keepalive: true,
-      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({auto: autoReleaseOnClose})});
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify({tab: heartbeatTab, auto: autoReleaseOnClose})});
   } catch (e) {}
 });
 
@@ -1666,15 +2173,245 @@ window.addEventListener('pagehide', () => {
 checkService();
 refreshGpu();
 setInterval(refreshGpu, 6000);
-checkOllama();
 loadRecentOutputs(true);
-loadMeshyBalance();
 loadMeshyKeyInfo();
 mvRender();
 setInterval(() => { checkService(); }, 3000);
 /* 页面心跳：后端据此判断页面是否还开着（关页面 20 秒 / 失联 3 分钟后自动完全释放显存） */
 sendHeartbeat();
 setInterval(sendHeartbeat, 15000);
+
+/* =====================================================================
+   Figure AI 外壳：页面路由 / 全局任务栏 / 提示条 / 跨功能交接
+   页面只是隐藏而不销毁，所以切换页面不会丢失已填写内容、涂抹笔画或选中的图片；
+   任务由后台 job_runner 进程执行，与界面无关，切页和关窗口都不会中断。
+   ===================================================================== */
+const PAGES = {
+  home:      {title: '总览',          icon: '🏠'},
+  i2i:       {title: '出图 · 图生图', icon: '🎨'},
+  edit:      {title: '修图 · 扩图',   icon: '✏️'},
+  desen:     {title: '去敏感化',      icon: '🛡️'},
+  multiview: {title: '多视图',        icon: '📐'},
+  auto:      {title: '生成 3D / STL', icon: '🚀'},
+  modeledit: {title: '模型修改',      icon: '🧩'},
+  garment:   {title: '服装解算',      icon: '👗'},
+  pose:      {title: '姿势捕捉',      icon: '🤸'},
+  library:   {title: '作品库',        icon: '🖼️'},
+  settings:  {title: '系统与设置',    icon: '⚙️'},
+};
+const PAGE_ORDER = ['auto', 'i2i', 'edit', 'multiview', 'modeledit', 'garment', 'pose', 'desen', 'library', 'settings'];
+const JOB_INFO = {
+  image_print: ['参考图生成 STL', 'auto'], auto: ['全自动生成', 'auto'], model: ['图生 3D', 'auto'],
+  print: ['转打印格式', 'auto'], img: ['文字出图', 'i2i'], i2i: ['图生图', 'i2i'],
+  edit_image: ['修改图片', 'edit'], complete_image: ['扩图补全', 'edit'],
+  multiview: ['多视图生成', 'multiview'], mv3d_build: ['生成 3D 粗模', 'multiview'],
+  mv3d_render: ['多视图渲染', 'multiview'], mv3d_repaint: ['多视图上色', 'multiview'],
+  model_edit: ['模型修改', 'modeledit'], garment: ['服装解算', 'garment'], pose: ['姿势捕捉', 'pose'],
+  desensitize: ['去敏感化', 'desen'], restore: ['还原 3D', 'desen'], doctor: ['环境自检', 'settings'],
+};
+const CONTENT = document.getElementById('content');
+const scrollMemory = {};
+let currentPage = '';
+
+function navigate(page) {
+  if (!PAGES[page]) page = 'home';
+  if (page === currentPage) { CONTENT.scrollTo({top: 0, behavior: 'smooth'}); return; }
+  location.hash = '#/' + page;
+}
+function goBack() {
+  if (history.length > 1 && currentPage !== 'home') history.back();
+  else navigate('home');
+}
+function applyRoute() {
+  let hash = location.hash;
+  let page = (hash.match(/^#\/([a-z0-9]+)/) || [])[1];
+  if (hash === '#edit-completion') {           // 兼容旧链接：/completion 与 --completion
+    page = 'edit';
+    const details = document.getElementById('edit-completion');
+    if (details && !details.open) details.open = true;
+    history.replaceState(null, '', '#/edit');
+  }
+  if (!PAGES[page]) page = 'home';
+  if (currentPage) scrollMemory[currentPage] = CONTENT.scrollTop;
+  document.querySelectorAll('.page').forEach(el => { el.hidden = el.dataset.page !== page; });
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.page === page));
+  const info = PAGES[page];
+  document.getElementById('crumb-here').textContent = info.title;
+  document.getElementById('crumb-here').style.display = page === 'home' ? 'none' : '';
+  document.getElementById('crumb-sep').style.display = page === 'home' ? 'none' : '';
+  document.getElementById('btn-back').disabled = page === 'home' && history.length <= 1;
+  document.title = page === 'home' ? 'Figure AI' : info.title + ' · Figure AI';
+  currentPage = page;
+  CONTENT.scrollTop = scrollMemory[page] || 0;
+  if (page === 'library' || page === 'home') loadRecentOutputs(false);
+  if (page === 'edit' && window.CompletionEditor && document.getElementById('edit-completion').open) window.CompletionEditor.refresh();
+  if (page === 'multiview') mvRender();
+}
+window.addEventListener('hashchange', applyRoute);
+
+document.addEventListener('keydown', e => {
+  if (e.altKey && e.key === 'Home') { e.preventDefault(); navigate('home'); return; }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && /^[1-9]$/.test(e.key)) {
+    const page = PAGE_ORDER[Number(e.key) - 1];
+    if (page) { e.preventDefault(); navigate(page); }
+    return;
+  }
+  if (e.ctrlKey && e.key === '`') { e.preventDefault(); toggleDock(); }
+});
+
+/* ---------- 提示条：错误不再只埋在日志里 ---------- */
+function toast(message, kind = '', action) {
+  const box = document.getElementById('toasts');
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.textContent = message;
+  if (action) {
+    const a = document.createElement('a');
+    a.className = 'link act'; a.textContent = action.label;
+    a.onclick = () => { action.run(); el.remove(); };
+    el.appendChild(a);
+  }
+  box.appendChild(el);
+  setTimeout(() => el.remove(), kind === 'err' ? 8000 : 4500);
+  while (box.children.length > 4) box.firstChild.remove();
+}
+
+/* ---------- 底部任务栏 ---------- */
+let jobPage = '', jobStartedAt = 0, jobRunningId = '', jobNotifiedId = '';
+function toggleDock(force) {
+  const dock = document.getElementById('dock');
+  const open = force === undefined ? !dock.classList.contains('open') : !!force;
+  dock.classList.toggle('open', open);
+  document.getElementById('dock-toggle').textContent = open ? '日志 ▾' : '日志 ▴';
+  if (open) TERM.scrollTop = TERM.scrollHeight;
+}
+function goToJobPage() { if (jobPage) navigate(jobPage); }
+function fmtElapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+function onJobState(state) {
+  const info = JOB_INFO[state.mode] || [state.mode || '任务', ''];
+  const running = !!state.running;
+  const hasJob = !!state.job_id;
+  const ok = state.exit_code === 0;
+  jobPage = info[1];
+  if (running && jobRunningId !== state.job_id) {
+    jobRunningId = state.job_id;
+    jobStartedAt = state.started ? state.started * 1000 : Date.now();
+  }
+  if (!running && jobRunningId === state.job_id && jobNotifiedId !== state.job_id && hasJob) {
+    jobNotifiedId = state.job_id;
+    toast(ok ? `✅ ${info[0]} 已完成` : `❌ ${info[0]} 失败，请查看日志`, ok ? 'ok' : 'err',
+          ok ? (jobPage && jobPage !== currentPage ? {label: '查看结果', run: goToJobPage} : null)
+             : {label: '打开日志', run: () => toggleDock(true)});
+  }
+  const dot = document.getElementById('dock-state');
+  dot.className = 'dock-state ' + (!hasJob ? '' : running ? 'running' : ok ? 'ok' : 'err');
+  document.getElementById('dock-name').textContent = hasJob ? info[0] : '空闲';
+  document.getElementById('prog').classList.toggle('indeterminate', running);
+  document.getElementById('dock-time').textContent = running ? fmtElapsed(Date.now() - jobStartedAt) : '';
+  const go = document.getElementById('dock-go');
+  go.style.display = hasJob && jobPage && jobPage !== currentPage ? '' : 'none';
+  go.textContent = '前往' + (PAGES[jobPage] ? '「' + PAGES[jobPage].title + '」' : '');
+  document.querySelectorAll('.nav-item, .tile').forEach(el => el.classList.toggle('busy', running && el.dataset.page === jobPage));
+  document.getElementById('home-task-name').textContent = hasJob ? info[0] : '空闲';
+  document.getElementById('home-task-state').textContent = !hasJob ? '还没有运行中的任务。任务在后台执行，切换页面或关闭窗口都不会中断。'
+    : running ? '运行中 · 已用时 ' + fmtElapsed(Date.now() - jobStartedAt) + '。可以继续浏览其它页面。'
+    : ok ? '上一个任务已完成。' : '上一个任务失败（退出码 ' + state.exit_code + '），详情见日志。';
+  document.getElementById('home-task-go').disabled = !hasJob || !jobPage;
+  if ((state.mode === 'img' || state.mode === 'i2i') && !running && ok && jobNotifiedId === state.job_id) showLatestI2I();
+}
+setInterval(() => {
+  if (jobRunningId && document.getElementById('dock-state').classList.contains('running')) {
+    document.getElementById('dock-time').textContent = fmtElapsed(Date.now() - jobStartedAt);
+  }
+}, 1000);
+function onServiceState(state) {
+  const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+  set('home-comfy', state.comfy ? '运行中 · v' + (state.comfy.system?.comfyui_version || '?') : '未启动');
+  set('home-ollama', state.ollama ? '运行中' : '未启动');
+  if (state.qwen_weights) set('home-qwen', state.qwen_weights.ready ? '已安装' : '未完成（' + (state.qwen_weights.downloaded / state.qwen_weights.total * 100).toFixed(0) + '%）');
+}
+
+/* ---------- 缩略图 ---------- */
+function setThumb(boxId, path) {
+  const box = document.getElementById(boxId);
+  if (!box) return;
+  if (!path) { box.textContent = '🖼️'; return; }
+  callApi('/api/edit_preview', {path, thumbnail: true}).then(r => {
+    const img = document.createElement('img'); img.src = r.image; img.alt = '';
+    box.replaceChildren(img);
+  }).catch(() => { box.textContent = '🖼️'; });
+}
+
+/* ---------- 跨功能交接：一张图在各步骤间流转 ---------- */
+let autoImage = '';
+function setAutoImage(path) {
+  autoImage = path;
+  document.getElementById('auto-ref-label').textContent = path;
+  setThumb('auto-ref-thumb', path);
+}
+async function selectAutoImage() {
+  try {
+    const choice = await callApi('/api/pick', {kind: 'image'});
+    if (choice.path) setAutoImage(choice.path);
+    return !!choice.path;
+  } catch (e) { toast('选择图片失败：' + e.message, 'err'); return false; }
+}
+function setI2IImage(path) {
+  i2iImage = path; ++captionRevision; captionBusy = false; captionReady = false;
+  document.getElementById('i2i-image-label').textContent = path;
+  setThumb('i2i-thumb', path);
+  if (!autoImage) { document.getElementById('auto-ref-label').textContent = path + '（来自图生图主图）'; setThumb('auto-ref-thumb', path); }
+}
+function setMvMain(path) {
+  mvMain = path;
+  document.getElementById('mv-main-label').textContent = path;
+  setThumb('mv-thumb', path);
+}
+function setDesenImage(path) {
+  document.getElementById('desen-input').value = path;
+  setThumb('desen-thumb', path);
+}
+async function sendTo(page, path) {
+  path = path || previewPath;
+  if (!path) return;
+  closePreview();
+  try {
+    if (page === 'i2i') {
+      setI2IImage(path);
+      if (document.getElementById('i2i-auto').checked) captionI2IImage();
+      else document.getElementById('i2i-caption-status').textContent = '图片已选择；请填写提示词。';
+    } else if (page === 'edit') await loadEditSource(path);
+    else if (page === 'multiview') { setMvMain(path); mvStatus('主图已更新，可以生成多视图。'); }
+    else if (page === 'auto') setAutoImage(path);
+    else if (page === 'desen') setDesenImage(path);
+    navigate(page);
+    toast('已送到「' + PAGES[page].title + '」：' + basename(path), 'ok');
+  } catch (e) { toast('载入失败：' + e.message, 'err'); }
+}
+async function revealPreview() {
+  if (!previewPath) return;
+  try { await callApi('/api/reveal', {path: previewPath}); } catch (e) { toast(e.message, 'err'); }
+}
+async function showLatestI2I() {
+  try {
+    const res = await callApi('/api/outputs');
+    const f = (res.files || [])[0];
+    if (!f) return;
+    const img = document.getElementById('i2i-result');
+    const r = await callApi('/api/edit_preview', {path: f.path});
+    img.src = r.image; img.style.display = 'block'; img.onclick = () => showPreview(f.path);
+    document.getElementById('i2i-result-empty').style.display = 'none';
+    document.getElementById('i2i-result-path').textContent = f.path;
+  } catch (e) { /* 忽略 */ }
+}
+// 结果图点击 → 带「下一步」动作的预览
+document.getElementById('edit-result').onclick = () => { const p = document.getElementById('edit-result-path').textContent; if (p) showPreview(p); };
+
+window.addEventListener('DOMContentLoaded', applyRoute);
+if (document.readyState !== 'loading') applyRoute();
 </script>
 <script src="completion.js"></script>
 </body>

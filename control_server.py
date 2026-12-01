@@ -1,5 +1,12 @@
+import concurrent.futures
 import atexit, base64, http.server, io, json, os, re, secrets, subprocess, threading, time, urllib.error, urllib.parse, urllib.request, webbrowser
+import heapq
+import stat
 from pathlib import Path
+import sys
+
+import local_runtime
+import job_runner
 
 from paths_config import FINAL_DIR, find_python_with_trimesh
 import vram_release
@@ -8,143 +15,195 @@ ROOT = Path(__file__).resolve().parent
 PY = ROOT / 'ComfyUI' / 'venv' / 'Scripts' / 'python.exe'
 TOKEN = secrets.token_urlsafe(32)
 PREFIX = '/' + TOKEN
-jobs = {}
-lock = threading.Lock()
-
-# 控制中心页面心跳：浏览器关闭/工具退出后，若 10 分钟没有心跳且无任务在跑，
-# 自动终止 ComfyUI 并释放显存。仅在页面曾经连上过时生效，避免误杀手动启动。
-LAST_HEARTBEAT = 0.0
-# 页面没有正常发出“关闭”通知（浏览器崩溃、直接杀进程）时的兜底：失联这么久就释放。
-# 心跳 15 秒一次；后台标签页会被浏览器节流到约 1 分钟一次，所以留 3 分钟余量。
+CACHE = ROOT / '.fig_cache'
+lock = threading.RLock()
+# 全局锁只用来登记/检查状态，不在持锁时做耗时等待（否则 /api/status 轮询会一起卡住）。
+# 释放显存、启动任务这类较慢的独占操作，持锁登记到 _exclusive 后在锁外执行。
+_exclusive = None
+pages = {}
+owned_comfy = None
 COMFY_IDLE_SECONDS = 180
-# 页面关闭（pagehide）后等待的秒数：刷新页面或还有别的标签页开着时，
-# 这段时间内会收到新心跳，从而取消释放。
 PAGE_CLOSE_GRACE_SECONDS = 20
-PAGE_CLOSED_AT = 0.0
-AUTO_RELEASE = True  # 页面上的“关闭后自动释放显存”开关，随心跳同步
+APP_ICON = ROOT / 'FigureAI.ico'
+CONTROLLER_VERSION = 2  # Figure AI.exe 据此判断已运行的服务是否为旧版
+# 本机服务（ComfyUI / Ollama）直连，不受系统代理影响；云端请求仍走默认 urllib 设置。
+LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_probe_cache = {}
 
 
-def stop_comfyui(reason='idle'):
-    """按命令行精确停止 ComfyUI（main.py --port 8188），不碰控制中心自身。
+def cached(key, ttl, compute):
+    """界面每 3 秒轮询一次状态；多个窗口/页面时，探测结果在 ttl 内共享，避免重复阻塞请求。"""
+    now = time.monotonic()
+    hit = _probe_cache.get(key)
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    value = compute()
+    _probe_cache[key] = (now, value)
+    return value
 
-    Windows 下优先用 psutil；缺 psutil 时退回 PowerShell/CIM 按完整命令行
-    匹配，避免给控制中心引入新的必装依赖。
-    """
-    removed = []
+
+def _probe_comfy():
     try:
-        import psutil
-        for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
-            try:
-                cmd = ' '.join(proc.info.get('cmdline') or [])
-                name = (proc.info.get('name') or '').lower()
-                if name not in ('python.exe', 'pythonw.exe'):
-                    continue
-                if 'main.py' in cmd and '--port' in cmd and '8188' in cmd:
-                    print(f'[*] 释放显存：停止 ComfyUI PID={proc.pid}（{reason}）', flush=True)
-                    kill = subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                          timeout=12)
-                    if kill.returncode == 0:
-                        removed.append(proc.pid)
-                    else:
-                        print(f'[!] taskkill PID={proc.pid} 返回 {kill.returncode}', flush=True)
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                continue
-    except Exception as exc:  # noqa: BLE001
-        print(f'[*] psutil 不可用（{type(exc).__name__}），使用端口监听 PID 匹配', flush=True)
-        script = r'''
-$conn = Get-NetTCPConnection -LocalPort 8188 -State Listen -ErrorAction SilentlyContinue
-$pids = @($conn | Select-Object -ExpandProperty OwningProcess -Unique)
-foreach ($p in $pids) {
-  if ($p -and $p -ne $PID) {
-    Write-Output ("STOP " + $p)
-    & taskkill /PID $p /T /F | Out-Null
-  }
-}
-'''
-        try:
-            proc = subprocess.run(
-                ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
-                capture_output=True, text=True, encoding='utf-8', errors='replace',
-                timeout=20, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            for line in (proc.stdout or '').splitlines():
-                if line.startswith('STOP '):
-                    try:
-                        removed.append(int(line.split()[1]))
-                    except (ValueError, IndexError):
-                        continue
-            if removed:
-                print(f'[*] 释放显存：停止 ComfyUI PID={",".join(map(str, removed))}（{reason}）',
-                      flush=True)
-            if proc.returncode != 0:
-                print(f'[!] Windows 停止 ComfyUI 返回 {proc.returncode}: '
-                      f'{(proc.stderr or proc.stdout or "")[-300:]}', flush=True)
-        except Exception as exc:  # noqa: BLE001
-            print(f'[!] 自动释放显存失败：{exc}', flush=True)
-    return removed
+        with LOCAL_HTTP.open('http://127.0.0.1:8188/system_stats', timeout=2) as r:
+            return json.load(r)
+    except Exception:  # noqa: BLE001
+        return None
 
 
-atexit.register(lambda: stop_comfyui('control_server exit'))
-
-
-def _comfyui_running():
+def _probe_ollama():
     try:
-        urllib.request.urlopen('http://127.0.0.1:8188/system_stats', timeout=2).close()
-        return True
+        with LOCAL_HTTP.open('http://127.0.0.1:11434/api/tags', timeout=2):
+            return True
     except Exception:  # noqa: BLE001
         return False
 
 
-def release_vram(mode='soft', reason='manual'):
-    """一键释放显存：soft=卸载模型清缓存保留服务；full=再结束 ComfyUI 进程，完全归还。"""
-    print(f'[*] 释放显存请求：{mode}（{reason}）', flush=True)
-    return vram_release.release(mode, stop_comfyui=stop_comfyui)
+QWEN_FILES = (
+    (ROOT/'ComfyUI'/'models'/'diffusion_models'/'qwen_image_edit_2509_fp8_e4m3fn.safetensors', 20430698424),
+    (ROOT/'ComfyUI'/'models'/'text_encoders'/'qwen_2.5_vl_7b_fp8_scaled.safetensors', 9384670680),
+    (ROOT/'ComfyUI'/'models'/'vae'/'qwen_image_vae.safetensors', 253806246),
+)
+
+
+def _file_size(path):
+    for candidate in (path, Path(str(path) + '.part')):
+        try:
+            return candidate.stat().st_size
+        except OSError:
+            continue
+    return 0
+
+
+def qwen_weights():
+    sizes = [(_file_size(path), size, path.is_file()) for path, size in QWEN_FILES]
+    return {'ready': all(is_file and got == size for got, size, is_file in sizes),
+            'downloaded': sum(min(size, got) for got, size, _ in sizes),
+            'total': sum(size for _, size, _ in sizes)}
 
 
 def _job_running():
+    return bool(job_runner.snapshot(CACHE, with_output=False).get('running'))
+
+
+def _claim_exclusive(name, busy_message):
+    """持锁登记一个独占操作；调用方必须在 finally 里 _end_exclusive()。"""
+    global _exclusive
     with lock:
-        return bool(jobs.get('running'))
+        if _exclusive is not None:
+            raise ValueError(busy_message)
+        _exclusive = name
+
+
+def _end_exclusive():
+    global _exclusive
+    with lock:
+        _exclusive = None
+
+
+def release_vram(mode='soft', reason='manual'):
+    _claim_exclusive('release', '正在释放显存或启动任务，请稍候再试')
+    try:
+        with lock:
+            if _job_running():
+                raise ValueError('有任务正在运行，等任务结束后再释放显存')
+            listener = local_runtime.owned_comfy_listener(owned_comfy)
+        # 终止进程、等待显存回落都可能要十几秒，在锁外进行
+        return vram_release.release(mode, listener=listener)
+    finally:
+        _end_exclusive()
+
+
+keep_comfy_on_exit = False
+
+
+def on_exit():
+    if owned_comfy is not None and not keep_comfy_on_exit:
+        try:
+            release_vram('full', 'exit')
+        except Exception as exc:
+            print(f'保留 ComfyUI：{exc}', flush=True)
+
+
+def page_event(tab, auto, closed=False):
+    if not isinstance(tab, str) or len(tab) > 96:
+        raise ValueError('无效的页面编号')
+    now = time.monotonic()
+    with lock:
+        for name, (seen, ended, _) in list(pages.items()):
+            grace = PAGE_CLOSE_GRACE_SECONDS if ended else COMFY_IDLE_SECONDS
+            if now - seen >= grace:
+                del pages[name]
+        pages[tab] = (now, closed, auto)
+
+
+def check_idle():
+    now = time.monotonic()
+    with lock:
+        if not pages or any(now - seen < (PAGE_CLOSE_GRACE_SECONDS if closed else COMFY_IDLE_SECONDS)
+                            for seen, closed, _ in pages.values()):
+            return
+        if not max(pages.values(), key=lambda page: page[0])[2] or owned_comfy is None:
+            pages.clear()
+            return
+        if _job_running():
+            return
+    # 查询队列和释放都会阻塞，放到锁外；release_vram 内部会再次确认没有任务
+    if vram_release.comfyui_busy():
+        return
+    release_vram('full', 'UI closed')
+    with lock:
+        pages.clear()
 
 
 def comfyui_idle_watchdog():
-    """后台看门狗：页面关闭或失联、且没有任务在跑时，完全释放显存。
-
-    触发条件（满足其一）：
-      1. 页面发出了关闭通知，且之后 PAGE_CLOSE_GRACE_SECONDS 秒内没有新心跳；
-      2. 页面曾连上过，但已 COMFY_IDLE_SECONDS 秒没有心跳（崩溃/强杀兜底）。
-    有任务在跑时先不动，任务结束后下一轮再释放。
-    """
-    global LAST_HEARTBEAT, PAGE_CLOSED_AT
     while True:
         time.sleep(5)
-        now = time.time()
-        closed = bool(PAGE_CLOSED_AT) and LAST_HEARTBEAT <= PAGE_CLOSED_AT \
-            and now - PAGE_CLOSED_AT >= PAGE_CLOSE_GRACE_SECONDS
-        lost = bool(LAST_HEARTBEAT) and now - LAST_HEARTBEAT >= COMFY_IDLE_SECONDS
-        if not (closed or lost) or not AUTO_RELEASE:
-            continue
-        if _job_running() or vram_release.comfyui_busy():
-            continue
         try:
-            release_vram('full', 'UI closed' if closed else 'UI heartbeat lost')
-        except Exception as exc:  # noqa: BLE001
-            print(f'[!] 自动释放显存失败：{exc}', flush=True)
-        if vram_release.comfyui_running():
-            print('[*] ComfyUI 仍在运行，稍后重试自动释放', flush=True)
+            check_idle()
+        except (OSError, RuntimeError, ValueError):
             continue
-        # 本次会话只清理一次；页面重新打开后会重新开始心跳。
-        LAST_HEARTBEAT = 0.0
-        PAGE_CLOSED_AT = 0.0
 
 
 def start_comfyui():
-    """后台启动 ComfyUI（完全释放后再次出图前用）。已在运行则直接返回。"""
-    if vram_release.comfyui_running():
-        return False
-    comfy_dir = ROOT / 'ComfyUI'
-    subprocess.Popen([str(PY), 'main.py', '--port', '8188'], cwd=str(comfy_dir),
-                     creationflags=getattr(subprocess, 'CREATE_NEW_CONSOLE', 0))
-    return True
+    global owned_comfy
+    with lock:
+        if _exclusive == 'release':
+            raise ValueError('正在释放显存，请稍候再启动 ComfyUI')
+    # ensure_comfy 最多等 120 秒，且已用 comfy.lock 文件锁跨进程串行化，不需要持全局锁
+    proc = local_runtime.ensure_comfy(ROOT, PY, vram_release.comfyui_running)
+    if proc is not None:
+        with lock:
+            owned_comfy = proc
+    return proc is not None
+
+
+# Tkinter 只能在创建它的线程里用；HTTP 请求跑在各自的工作线程上，
+# 所以所有文件对话框统一交给这一个线程，同时来的选择请求依次排队。
+_FILE_DIALOG = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix='file-dialog')
+_PICK_TYPES = {
+    'image': [('图片', '*.png *.jpg *.jpeg *.webp'), ('所有文件', '*.*')],
+    'body': [('素体（Maya/OBJ）', '*.mb *.ma *.obj'), ('所有文件', '*.*')],
+    'character': [('角色模型', '*.obj *.fbx *.glb *.gltf *.stl'), ('所有文件', '*.*')],
+    'pose': [('姿势文件', '*.glb'), ('所有文件', '*.*')],
+}
+_PICK_DEFAULT_TYPES = [('3D 模型', '*.glb *.gltf *.obj *.stl *.ply *.3mf'), ('所有文件', '*.*')]
+
+
+def _pick_files(kind, multiple):
+    import tkinter as tk
+    from tkinter import filedialog
+    types = _PICK_TYPES.get(kind, _PICK_DEFAULT_TYPES) if isinstance(kind, str) else _PICK_DEFAULT_TYPES
+    initialdir = str(ROOT / 'ComfyUI' / 'output')
+    root = tk.Tk(); root.withdraw(); root.attributes('-topmost', True)
+    try:
+        if multiple:
+            return list(filedialog.askopenfilenames(parent=root, title='选择图片（可多选）',
+                                                    filetypes=types, initialdir=initialdir))
+        path = filedialog.askopenfilename(parent=root, title='选择图片' if kind == 'image' else '选择3D模型',
+                                          filetypes=types, initialdir=initialdir)
+        return [path] if path else []
+    finally:
+        root.destroy()
 
 
 CAPTION_FIELDS = ("subject", "pose", "hair_and_face", "clothing", "accessories", "style_and_composition")
@@ -194,14 +253,124 @@ def is_internal_qwen_edit_artifact(path):
     """Hide Qwen's raw crop/frame from the user-facing recent-output gallery."""
     return bool(_INTERNAL_QWEN_EDIT_ARTIFACT.fullmatch(Path(path).name))
 
+
+def recent_outputs(directory):
+    def images(entries):
+        for entry in entries:
+            if Path(entry.name).suffix.lower() not in ('.png', '.jpg', '.jpeg', '.webp'):
+                continue
+            if is_internal_qwen_edit_artifact(entry.name):
+                continue
+            try:
+                info = entry.stat()
+            except OSError:
+                continue  # A generator may rename or remove a file during the scan.
+            if stat.S_ISREG(info.st_mode):
+                yield info.st_mtime_ns, entry.name, entry.path, info.st_size
+
+    try:
+        with os.scandir(directory) as entries:
+            latest = heapq.nlargest(24, images(entries))
+    except OSError:
+        return []
+    return [{'path': path, 'name': name, 'mtime': ns // 1_000_000_000,
+             'version': f'{ns}-{size}'} for ns, name, path, size in latest]
+
+
+class FigError(ValueError):
+    """带稳定错误码与可执行提示的业务错误（移植自 AI3D errors.mjs 的 E_* 契约）。
+
+    继承 ValueError：所有既有 ``except ValueError`` 分支不用改，旧前端只读 ``error`` 字段也照常工作；
+    新前端按 ``code`` 显示 ``hint``。错误码一旦发布就不再改含义——前端和文档都靠它。
+    """
+    def __init__(self, message, code='E_BAD_REQUEST', hint=''):
+        super().__init__(message)
+        self.code, self.hint = code, hint
+
+
+# 稳定错误码 → 默认提示（调用方可用更具体的 hint 覆盖）。
+ERROR_CODES = {
+    'E_JOB_BUSY':          '等当前任务结束，或到控制中心顶部查看正在运行的任务',
+    'E_REQUEST_TOO_LARGE': '请求体超过 8MB；缩小图片或减少参考图数量',
+    'E_FILE_MISSING':      '重新选择文件；含中文/空格的路径请用「选择」按钮而不是手输',
+    'E_API_KEY_MISSING':   '在对应卡片的「填写 / 更换 API Key」里粘贴；也可用环境变量',
+    'E_VLM_BAD_RESPONSE':  '7B 视觉模型偶尔返回不完整的 JSON；重试一次通常即可，仍失败请手动填写描述',
+    'E_VLM_EMPTY':         '换一张主体更清晰的图，或直接手写描述',
+    'E_OLLAMA_DOWN':       '启动 Ollama（ollama serve），确认 ollama list 里有所需模型',
+    'E_OLLAMA_ERROR':      'Ollama 在运行但调用失败；看日志里的 HTTP 状态码，必要时 ollama pull 对应模型',
+    'E_PROMPT_EMPTY':      '写一句中文描述或英文 tags',
+    'E_INVALID_PARAM':     '按页面下拉框/说明选择合法取值',
+    'E_BAD_REQUEST':       '请求参数有误，请检查后重试',
+}
+
+
+def _error_payload(exc):
+    code = getattr(exc, 'code', '') or 'E_BAD_REQUEST'
+    return {'error': str(exc), 'code': code,
+            'hint': getattr(exc, 'hint', '') or ERROR_CODES.get(code, '')}
+
+
+def _parse_caption_json(text):
+    """把视觉模型的自由文本解析成 CAPTION_FIELDS 结构（移植自 AI3D multimodal.parseCaption）。
+
+    Ollama 带 ``format`` 时通常直接返回 JSON，但 7B 级模型仍会：
+    ① 把对象裹进 ```json 围栏；② 先说一句引导语再给围栏；③ 把字段名写成中文。
+    旧实现只做 ``json.loads``，这三种情况全部报"不完整的描述"。
+    这里按 宽松度递增 的顺序尝试：直接解析 → 去围栏 → 抓第一个 {...} → 中文键名映射。
+    全部失败才返回 None，由调用方给出可操作的错误。
+    """
+    raw = str(text or '').strip()
+    if not raw:
+        return None
+    candidates = [raw, re.sub(r'^```(?:json)?\s*|\s*```$', '', raw).strip()]
+    fenced = re.search(r'```(?:json)?\s*([\s\S]*?)\s*```', raw)
+    if fenced:
+        candidates.append(fenced.group(1).strip())
+    brace = re.search(r'\{[\s\S]*\}', raw)
+    if brace:
+        candidates.append(brace.group(0))
+    data = None
+    for candidate in candidates:
+        if not candidate.startswith('{'):
+            continue
+        try:
+            parsed = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            data = parsed
+            break
+    if data is None:
+        return None
+    # 中文字段名 → 英文（模型偶尔会按提示语言改写键名）
+    aliases = {'主体': 'subject', '姿势': 'pose', '姿态': 'pose', '头发与面部': 'hair_and_face',
+               '头发': 'hair_and_face', '面部': 'hair_and_face', '服装': 'clothing', '衣服': 'clothing',
+               '配饰': 'accessories', '饰品': 'accessories', '风格与构图': 'style_and_composition',
+               '风格': 'style_and_composition', '构图': 'style_and_composition'}
+    out = {}
+    for key, value in data.items():
+        name = aliases.get(str(key).strip().casefold(), None) or aliases.get(str(key).strip())
+        name = name or (str(key).strip().casefold() if str(key).strip().casefold() in CAPTION_FIELDS else None)
+        if not name:
+            continue
+        # 单个字符串也接受——clean_caption 要求 list，这里包一层
+        if isinstance(value, str):
+            value = [value] if value.strip() else []
+        if isinstance(value, list):
+            merged = out.get(name, [])
+            merged.extend(v for v in value if isinstance(v, str))
+            out[name] = merged
+    return out or None
+
+
 def clean_caption(data):
     if not isinstance(data, dict):
-        raise ValueError('识图结果格式不正确，请重试或手动输入')
+        raise FigError('识图结果格式不正确，请重试或手动输入', 'E_VLM_BAD_RESPONSE')
     seen, result = set(), []
     for field in CAPTION_FIELDS:
         items = data.get(field, [])
         if not isinstance(items, list):
-            raise ValueError('识图结果格式不正确，请重试或手动输入')
+            raise FigError('识图结果格式不正确，请重试或手动输入', 'E_VLM_BAD_RESPONSE')
         for item in items:
             if not isinstance(item, str):
                 continue
@@ -214,8 +383,14 @@ def clean_caption(data):
                 result.append(tag)
     prompt = ', '.join(result)
     if not prompt:
-        raise ValueError('视觉模型没有返回可用的可见细节，请重试或手动输入')
+        raise FigError('视觉模型没有返回可用的可见细节，请重试或手动输入', 'E_VLM_EMPTY')
     return prompt
+
+def _garment_poses():
+    """服装解算可用的姿势名（garment/gc_pipeline/poses/*.json）。"""
+    d = ROOT / 'garment' / 'gc_pipeline' / 'poses'
+    return sorted(p.stem for p in d.glob('*.json')) if d.is_dir() else []
+
 
 def _checked_ref_paths(body):
     """校验并返回参考图路径列表（多参考图槽位用）。"""
@@ -240,9 +415,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed(): self.send_error(403); return
         route = urllib.parse.urlsplit(self.path).path[len(PREFIX):]
-        if urllib.parse.unquote(route) == '/手办AI启动器.ico':
+        if urllib.parse.unquote(route) in ('/FigureAI.ico', '/手办AI启动器.ico'):
             try:
-                data = (ROOT / '手办AI启动器.ico').read_bytes()
+                data = APP_ICON.read_bytes()
             except FileNotFoundError:
                 self.send_error(404)
                 return
@@ -253,9 +428,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if route == '/api/instance':
+            self.send_json({'pid': os.getpid(), 'version': CONTROLLER_VERSION}); return
         if route == '/completion':
             self.send_response(302)
-            self.send_header('Location', PREFIX + '/#edit-completion')
+            self.send_header('Location', PREFIX + '/#/edit')
             self.end_headers(); return
         if route == '/completion.js':
             data = (ROOT / 'completion.js').read_bytes()
@@ -281,7 +458,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.send_header('Content-Disposition', 'attachment; filename="' + path.name.encode('ascii', 'replace').decode('ascii') + '"')
                 self.end_headers(); self.wfile.write(data); return
             except (ValueError, OSError) as exc:
-                self.send_json({'error': str(exc)}, 400); return
+                self.send_json(_error_payload(exc), 400); return
         if route == '/':
             data = (ROOT / '启动器.html').read_text(encoding='utf-8').replace(
                 '<!-- COMPLETION_INLINE -->', (ROOT / 'completion-panel.html').read_text(encoding='utf-8')).encode('utf-8')
@@ -298,6 +475,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_json({'ok': True, 'has_key': bool(key), 'masked': masked,
                             'ai_model': cfg.get('ai_model') or 'meshy-7.1',
                             'source': 'env' if os.environ.get('MESHY_API_KEY') else 'file'}); return
+        if route == '/api/animchar_config':
+            import animchar_client
+            keys = animchar_client.api_keys()
+            self.send_json({'ok': True, 'has_key': bool(keys), 'count': len(keys),
+                            'masked': (animchar_client.mask(keys[0]) + (f' 等 {len(keys)} 个账号' if len(keys) > 1 else '')) if keys else ''}); return
+        if route == '/api/animchar_accounts':
+            # 实时查询每个账号的积分（并发，约 1~3 秒）
+            import animchar_client
+            accounts = animchar_client.accounts_status()
+            self.send_json({'ok': True, 'accounts': accounts, 'cost': animchar_client.COST_PER_IMAGE,
+                            'total': sum(a['credits'] or 0 for a in accounts)}); return
         if route == '/api/meshy_balance':
             try:
                 import sys as _sys
@@ -307,65 +495,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 self.send_json({'ok': False, 'error': str(exc)}); return
         if route == '/api/outputs':
-            import time as _time
-            outdir = ROOT / 'ComfyUI' / 'output'
-            files = []
-            try:
-                entries = [p for p in outdir.iterdir()
-                           if p.is_file() and p.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp')
-                           and not is_internal_qwen_edit_artifact(p)]
-            except OSError:
-                entries = []
-            for p in sorted(entries, key=lambda q: q.stat().st_mtime, reverse=True)[:24]:
-                files.append({'path': str(p), 'name': p.name, 'mtime': int(p.stat().st_mtime)})
-            self.send_json({'files': files}); return
+            self.send_json({'files': recent_outputs(ROOT / 'ComfyUI' / 'output')}); return
         if route == '/api/heartbeat':
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            globals()['AUTO_RELEASE'] = q.get('auto', ['1'])[0] != '0'
-            globals()['LAST_HEARTBEAT'] = time.time()
+            page_event(q.get('tab', ['legacy'])[0], q.get('auto', ['1'])[0] != '0')
             self.send_json({'ok': True}); return
         if route == '/api/gpu':
             self.send_json({'gpu': vram_release.gpu_usage(),
                             'comfy_running': vram_release.comfyui_running()}); return
         if route == '/api/status':
-            with lock: data = dict(jobs)
-            qwen_files = [
-                (ROOT/'ComfyUI'/'models'/'diffusion_models'/'qwen_image_edit_2509_fp8_e4m3fn.safetensors', 20430698424),
-                (ROOT/'ComfyUI'/'models'/'text_encoders'/'qwen_2.5_vl_7b_fp8_scaled.safetensors', 9384670680),
-                (ROOT/'ComfyUI'/'models'/'vae'/'qwen_image_vae.safetensors', 253806246),
-            ]
-            ready = all(path.is_file() and path.stat().st_size == size for path, size in qwen_files)
-            downloaded = sum(min(size, path.stat().st_size if path.is_file() else
-                                 Path(str(path)+'.part').stat().st_size if Path(str(path)+'.part').is_file() else 0)
-                             for path, size in qwen_files)
-            data['qwen_weights'] = {'ready': ready, 'downloaded': downloaded,
-                                    'total': sum(size for _, size in qwen_files)}
-            try:
-                with urllib.request.urlopen('http://127.0.0.1:8188/system_stats',timeout=2) as r: data['comfy'] = json.load(r)
-            except Exception: data['comfy'] = None
-            try:
-                with urllib.request.urlopen('http://127.0.0.1:11434/api/tags',timeout=2): data['ollama'] = True
-            except Exception: data['ollama'] = False
+            with lock: data = job_runner.snapshot(CACHE)
+            data['qwen_weights'] = cached('qwen', 5, qwen_weights)
+            data['comfy'] = cached('comfy', 1.5, _probe_comfy)
+            data['ollama'] = cached('ollama', 3, _probe_ollama)
             self.send_json(data); return
         self.send_error(404)
     def do_POST(self):
         if not self.allowed() or self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}' or self.headers.get('Content-Type') != 'application/json': self.send_error(403); return
         try:
             size = int(self.headers.get('Content-Length', 0))
-            if size > 8 * 1024 * 1024: raise ValueError('请求过大')
+            if size > 8 * 1024 * 1024: raise FigError('请求过大', 'E_REQUEST_TOO_LARGE')
             body = json.loads(self.rfile.read(size))
             route = urllib.parse.urlsplit(self.path).path[len(PREFIX):]
             if route == '/api/page_closed':
                 # 页面关闭（pagehide + keepalive fetch）。auto=false 表示用户关掉了自动释放。
-                globals()['AUTO_RELEASE'] = bool(body.get('auto', True))
-                if AUTO_RELEASE:
-                    globals()['PAGE_CLOSED_AT'] = time.time()
+                page_event(body.get('tab', 'legacy'), bool(body.get('auto', True)), closed=True)
                 self.send_json({'ok': True}); return
             if route == '/api/release_vram':
                 mode = str(body.get('mode', 'soft'))
                 if mode not in ('soft', 'full'): raise ValueError('未知释放模式')
-                if _job_running(): raise ValueError('有任务正在运行，等任务结束后再释放显存')
-                if vram_release.comfyui_busy(): raise ValueError('ComfyUI 队列里还有任务，等它跑完再释放')
                 self.send_json({'ok': True, 'report': release_vram(mode, 'manual')}); return
             if route == '/api/start_comfyui':
                 self.send_json({'ok': True, 'started': start_comfyui()}); return
@@ -393,8 +551,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     'expanded_path': str(path.parent / 'expanded.png'),
                     'mask_path': str(path.parent / 'mask.png'), 'guide_path': str(path.parent / 'guide.png')}); return
             if route == '/api/open':
-                dirs = {'output': ROOT/'ComfyUI'/'output', 'print':Path(FINAL_DIR), 'project':ROOT}
-                target = dirs[body['folder']]; target.mkdir(parents=True,exist_ok=True); os.startfile(str(target)); self.send_json({'ok':True}); return
+                folder = body.get('folder')
+                if folder == 'comfyui':
+                    # 桌面窗口里 window.open 不可靠，交给系统默认浏览器打开 ComfyUI 网页
+                    webbrowser.open('http://127.0.0.1:8188/'); self.send_json({'ok': True}); return
+                dirs = {'output': ROOT/'ComfyUI'/'output', 'print':Path(FINAL_DIR), 'project':ROOT, 'pose': ROOT/'ComfyUI'/'output'/'pose'}
+                if folder not in dirs: raise ValueError('未知目录')
+                target = dirs[folder]; target.mkdir(parents=True,exist_ok=True); os.startfile(str(target)); self.send_json({'ok':True}); return
+            if route == '/api/reveal':
+                target = Path(str(body.get('path', ''))).resolve()
+                if not target.is_file(): raise ValueError('文件不存在')
+                subprocess.Popen(['explorer.exe', '/select,', str(target)])
+                self.send_json({'ok': True}); return
+            if route == '/api/shutdown':
+                # 桌面窗口关闭时调用：停止 HTTP 服务（atexit 会释放本实例启动的空闲 ComfyUI）。
+                # 后台任务由独立的 job_runner 进程持有，不受影响，下次打开窗口可继续查看进度。
+                global keep_comfy_on_exit
+                with lock:
+                    latest = max(pages.values(), key=lambda page: page[0], default=None)
+                # 尊重页面上的「关闭窗口后自动释放显存」开关（随心跳上报）
+                keep_comfy_on_exit = not bool(body.get('auto', latest[2] if latest else True))
+                self.send_json({'ok': True, 'job_running': _job_running()})
+                threading.Thread(target=self.server.shutdown, daemon=True).start(); return
             if route == '/api/command':
                 subprocess.Popen(['cmd.exe', '/K', 'cd /d "' + str(ROOT) + '"'], cwd=str(ROOT), creationflags=subprocess.CREATE_NEW_CONSOLE)
                 self.send_json({'ok': True}); return
@@ -411,7 +589,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if action == 'save':
                     key = str(body.get('api_key', '')).strip()
                     if not key:
-                        raise ValueError('请填写 API key')
+                        raise FigError('请填写 API key', 'E_API_KEY_MISSING')
                     if len(key) < 20 or len(key) > 200 or not all(33 <= ord(c) <= 126 for c in key):
                         raise ValueError('API key 格式不对（应为 Meshy 控制台生成的密钥）')
                     cfg['api_key'] = key
@@ -436,6 +614,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.send_json({'ok': True, 'balance': balance}); return
                 except Exception as exc:  # noqa: BLE001
                     self.send_json({'ok': False, 'error': str(exc)}); return
+            if route == '/api/animchar_config':
+                import animchar_client
+                action = str(body.get('action', 'test'))
+                if action in ('save', 'add'):
+                    # 可一次粘贴多个密钥（换行 / 逗号 / 空格分隔），追加到账号列表末尾
+                    raw = str(body.get('api_key', '') or body.get('keys', ''))
+                    keys = [k for k in re.split(r'[\s,;，；]+', raw) if k]
+                    if not keys:
+                        raise FigError('请填写 API key', 'E_API_KEY_MISSING')
+                    bad = [k for k in keys if not animchar_client.valid_key(k)]
+                    if bad:
+                        raise ValueError(f'有 {len(bad)} 个 key 格式不对（应为 AnimChar 账号设置里的密钥）')
+                    added, total = animchar_client.add_keys(keys)
+                    self.send_json({'ok': True, 'added': added, 'skipped': len(keys) - added, 'count': total}); return
+                if action == 'remove':
+                    try: index = int(body.get('index'))
+                    except (TypeError, ValueError): raise ValueError('无效的账号')
+                    self.send_json({'ok': True, 'count': animchar_client.remove_key(index)}); return
+                if action == 'clear':
+                    cfg = animchar_client.load_config()
+                    cfg.pop('api_key', None); cfg.pop('api_keys', None)
+                    animchar_client.save_config(cfg)
+                    self.send_json({'ok': True, 'count': 0}); return
+                try:
+                    self.send_json({'ok': True, 'credits': animchar_client.credits()[0]}); return
+                except animchar_client.AnimCharError as exc:
+                    self.send_json({'ok': False, 'error': str(exc)}); return
             if route == '/api/mesh_info':
                 path = str(body.get('path', ''))
                 if not os.path.isfile(path):
@@ -457,22 +662,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 info['path'] = path
                 self.send_json({'ok': True, 'info': info}); return
             if route == '/api/pick':
-                import tkinter as tk
-                from tkinter import filedialog
-                root=tk.Tk(); root.withdraw(); root.attributes('-topmost',True)
-                try:
-                    kind=body.get('kind'); types=[('图片','*.png *.jpg *.jpeg *.webp'),('所有文件','*.*')] if kind == 'image' else [('3D 模型','*.glb *.gltf *.obj *.stl *.ply *.3mf'),('所有文件','*.*')]
-                    if body.get('multiple'):
-                        paths=filedialog.askopenfilenames(parent=root,title='选择图片（可多选）',filetypes=types,initialdir=str(ROOT/'ComfyUI'/'output'))
-                        chosen=list(paths)
-                    else:
-                        path=filedialog.askopenfilename(parent=root,title='选择图片' if kind=='image' else '选择3D模型',filetypes=types,initialdir=str(ROOT/'ComfyUI'/'output'))
-                        chosen=[path] if path else []
-                finally: root.destroy()
+                chosen = _FILE_DIALOG.submit(_pick_files, body.get('kind'), bool(body.get('multiple'))).result()
                 self.send_json({'path': chosen[0] if chosen else '', 'paths': chosen}); return
             if route == '/api/caption':
                 path = str(body.get('path', ''))
-                if not os.path.isfile(path): raise ValueError('请选择存在的图片')
+                if not os.path.isfile(path): raise FigError('请选择存在的图片', 'E_FILE_MISSING')
                 from PIL import Image, ImageOps
                 try:
                     with Image.open(path) as original:
@@ -507,27 +701,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 req = urllib.request.Request('http://127.0.0.1:11434/api/generate', data=payload,
                                              headers={'Content-Type': 'application/json'})
                 try:
-                    with urllib.request.urlopen(req, timeout=300) as response:
+                    with LOCAL_HTTP.open(req, timeout=300) as response:
                         result = json.load(response)
                 except urllib.error.HTTPError as exc:
-                    raise ValueError(f'本地视觉模型出错（HTTP {exc.code}）；请确认 qwen2.5vl:7b 可用') from exc
+                    raise FigError(f'本地视觉模型出错（HTTP {exc.code}）；请确认 qwen2.5vl:7b 可用', 'E_OLLAMA_ERROR') from exc
                 except (urllib.error.URLError, TimeoutError) as exc:
-                    raise ValueError('无法连接本地视觉模型或识别超时，请检查 Ollama 是否运行') from exc
-                try:
-                    details = json.loads(result.get('response', ''))
-                except (json.JSONDecodeError, TypeError) as exc:
-                    raise ValueError('识图返回了不完整的描述，请重试或手动输入') from exc
+                    raise FigError('无法连接本地视觉模型或识别超时，请检查 Ollama 是否运行', 'E_OLLAMA_DOWN') from exc
+                details = _parse_caption_json(result.get('response', ''))
+                if details is None:
+                    raise FigError('识图返回了不完整的描述，请重试或手动输入', 'E_VLM_BAD_RESPONSE')
                 prompt = clean_caption(details)
                 self.send_json({'prompt': prompt}); return
             if route == '/api/edit_preview':
                 path = str(body.get('path', ''))
-                if not os.path.isfile(path): raise ValueError('请选择存在的图片')
+                if not os.path.isfile(path): raise FigError('请选择存在的图片', 'E_FILE_MISSING')
                 from PIL import Image, ImageOps
+                thumbnail = body.get('thumbnail') is True
+                buf = io.BytesIO()
                 with Image.open(path) as f:
-                    image = ImageOps.exif_transpose(f).convert('RGB')
-                    image.thumbnail((1024, 1024))
-                    buf = io.BytesIO(); image.save(buf, format='PNG')
-                self.send_json({'image': 'data:image/png;base64,' + base64.b64encode(buf.getvalue()).decode('ascii')}); return
+                    if thumbnail:
+                        f.thumbnail((256, 256))
+                        ImageOps.exif_transpose(f).convert('RGB').save(buf, format='JPEG', quality=82)
+                    else:
+                        image = ImageOps.exif_transpose(f).convert('RGB')
+                        image.thumbnail((1024, 1024))
+                        image.save(buf, format='PNG')
+                mime = 'image/jpeg' if thumbnail else 'image/png'
+                self.send_json({'image': f'data:{mime};base64,' + base64.b64encode(buf.getvalue()).decode('ascii')}); return
             if route == '/api/optimize_edit':
                 request = str(body.get('request', '')).strip()
                 if not request or len(request) > 2000: raise ValueError('请输入不超过2000字的修改要求')
@@ -539,23 +739,79 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     'options':{'temperature':0.1,'num_predict':300,'repeat_penalty':1.15}}).encode('utf-8')
                 req=urllib.request.Request('http://127.0.0.1:11434/api/generate',data=payload,headers={'Content-Type':'application/json'})
                 try:
-                    with urllib.request.urlopen(req,timeout=300) as response: result=json.load(response)
+                    with LOCAL_HTTP.open(req,timeout=300) as response: result=json.load(response)
                 except (urllib.error.URLError, TimeoutError) as exc:
-                    raise ValueError('本地提示词优化不可用，请检查 Ollama 和 qwen3:8b') from exc
+                    raise FigError('本地提示词优化不可用，请检查 Ollama 和 qwen3:8b', 'E_OLLAMA_DOWN') from exc
                 optimized=re.sub(r'<think>.*?</think>', '', str(result.get('response','')), flags=re.DOTALL).strip()
                 if not optimized: raise ValueError('优化结果为空，请重试或直接使用原要求')
                 self.send_json({'instruction':optimized}); return
+            if route == '/api/garment_poses':
+                self.send_json({'poses': _garment_poses()}); return
             if route == '/api/run':
                 mode=body['mode']
-                if mode not in ('auto','img','i2i','model','print','doctor','desensitize','restore','image_print','edit_image','multiview','mv3d_build','mv3d_render','mv3d_repaint','model_edit','complete_image'): raise ValueError('不支持的操作')
+                if mode not in ('auto','img','i2i','model','print','doctor','desensitize','restore','image_print','edit_image','multiview','mv3d_build','mv3d_render','mv3d_repaint','model_edit','complete_image','garment','pose'): raise ValueError('不支持的操作')
                 args=[str(PY),'-u',str(ROOT/'fig.py'),mode]
+                if mode == 'pose':
+                    # 姿势捕捉：参考图 →（云端 AnimChar）姿势 →（本地 Blender）套到角色模型
+                    args = [str(PY), '-u', str(ROOT/'pose_capture.py')]
+                    image = str(body.get('image', '') or '')
+                    pose_glb = str(body.get('pose_glb', '') or '')
+                    if pose_glb:
+                        if not os.path.isfile(pose_glb) or not pose_glb.lower().endswith('.glb'):
+                            raise ValueError('请选择存在的姿势文件（.glb）')
+                        args += ['--pose-glb', pose_glb]
+                    else:
+                        if not os.path.isfile(image) or os.path.splitext(image)[1].lower() not in ('.png', '.jpg', '.jpeg'):
+                            raise ValueError('请选择参考图（AnimChar 只接受 .png / .jpg）')
+                        import animchar_client
+                        if not animchar_client.api_keys():
+                            raise ValueError('请先在「系统与设置」填写 AnimChar API Key')
+                        args += ['--image', image]
+                        if body.get('standard'): args.append('--standard')
+                        if body.get('optimize'): args.append('--optimize')
+                    mesh = str(body.get('mesh', '') or '')
+                    if mesh:
+                        if not os.path.isfile(mesh) or os.path.splitext(mesh)[1].lower() not in ('.obj', '.fbx', '.glb', '.gltf', '.stl'):
+                            raise ValueError('角色模型须为 .obj / .fbx / .glb / .stl')
+                        args += ['--mesh', mesh]
+                    order_ref = str(body.get('order_ref', '') or '')
+                    if order_ref:
+                        if not os.path.isfile(order_ref) or not order_ref.lower().endswith('.obj'):
+                            raise ValueError('顶点顺序参考须为 .obj')
+                        args += ['--order-ref', order_ref]
+                    try: rot = float(body.get('rotate_z', 0) or 0)
+                    except (TypeError, ValueError): raise ValueError('无效的旋转角度')
+                    if rot not in (0, 90, 180, 270): raise ValueError('旋转角度只能是 0/90/180/270')
+                    if rot: args += ['--rotate-z', str(rot)]
+                    if body.get('upright') is False: args.append('--no-upright')
+                    name = re.sub(r'[^\w\-]', '_', str(body.get('name', '') or ''))[:40]
+                    if name: args += ['--name', name]
+                if mode == 'garment':
+                    # 服装解算：素体 + 立绘多视图 →（可选姿势过渡）→ STL，交付到最终成品目录
+                    bpath=str(body.get('path',''))
+                    if not os.path.isfile(bpath) or os.path.splitext(bpath)[1].lower() not in ('.mb','.ma','.obj'):
+                        raise ValueError('请选择素体文件（.mb / .ma / .obj）')
+                    art=_checked_ref_paths({'refs': body.get('art') or []})
+                    if not art: raise ValueError('请至少选择一张角色立绘（第一张为正面）')
+                    args += [bpath, '--art'] + art + ['--out-dir', FINAL_DIR]
+                    pose=str(body.get('pose','') or '')
+                    if pose:
+                        if pose not in _garment_poses(): raise ValueError('无效的姿势')
+                        if os.path.splitext(bpath)[1].lower() == '.obj': raise ValueError('姿势过渡需要带骨骼的 Maya 素体（.mb）')
+                        args += ['--pose', pose]
+                    name=re.sub(r'[^\w\-]', '_', str(body.get('name','') or ''))[:40]
+                    if name: args += ['--name', name]
+                    try: height=float(body.get('height', 0) or 0)
+                    except (TypeError, ValueError): raise ValueError('无效的成品高度')
+                    if height and not 50 <= height <= 500: raise ValueError('成品高度应在 50~500mm（0 = 原始尺寸）')
+                    if height: args += ['--model-height', str(height)]
                 if mode == 'complete_image':
                     import completion
                     with lock:
-                        if jobs.get('running'): raise ValueError('已有任务正在运行')
+                        if _job_running(): raise FigError('已有任务正在运行', 'E_JOB_BUSY')
                     data = body.get('project')
                     if not isinstance(data, dict) or not str(data.get('instruction', '')).strip():
-                        raise ValueError('请填写补全要求')
+                        raise FigError('请填写补全要求', 'E_PROMPT_EMPTY')
                     project_path, project, original, layers = completion.prepare(data)
                     args = [str(PY), '-u', str(ROOT/'completion.py'), str(project_path)]
                 # mv3d_build / mv3d_render 都归到 mv3d 子命令，用 --stage 区分
@@ -563,7 +819,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     args[3] = 'mv3d'
                 if mode in ('auto','img','i2i'):
                     prompt=str(body.get('prompt','')).strip()
-                    if not prompt: raise ValueError('请输入描述或提示词')
+                    if not prompt: raise FigError('请输入描述或提示词', 'E_PROMPT_EMPTY')
                 if mode in ('i2i','model','print','desensitize','restore','image_print','edit_image','multiview','mv3d_build','mv3d_repaint','model_edit'):
                     path=str(body.get('path',''))
                     if not os.path.isfile(path): raise ValueError('请选择存在的输入文件')
@@ -615,7 +871,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     views = [str(v) for v in views]
                     bad = [v for v in views if v not in allowed_views]
                     if bad:
-                        raise ValueError('无效的方位: ' + ','.join(bad) + '（可用: ' + ','.join(allowed_views) + '）')
+                        raise FigError('无效的方位: ' + ','.join(bad) + '（可用: ' + ','.join(allowed_views) + '）')
                     args += ['--views'] + views
                     mv_prompt = str(body.get('prompt', '')).strip()
                     if len(mv_prompt) > 2000:
@@ -638,7 +894,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             raise ValueError('请至少选择一个方位')
                         views = [str(v) for v in views]
                         bad = [v for v in views if v not in allowed_views]
-                        if bad: raise ValueError('无效的方位: ' + ','.join(bad))
+                        if bad: raise FigError('无效的方位: ' + ','.join(bad))
                         args += ['--stage', 'build', '--views'] + views
                         build_engine = str(body.get('build_engine', 'hunyuan') or 'hunyuan')
                         if build_engine not in ('hunyuan', 'meshy'): raise ValueError('无效的 3D 来源')
@@ -655,7 +911,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if not isinstance(views, list) or not views: raise ValueError('请至少选择一个方位')
                         views = [str(v) for v in views]
                         bad = [v for v in views if v not in allowed_views]
-                        if bad: raise ValueError('无效的方位: ' + ','.join(bad))
+                        if bad: raise FigError('无效的方位: ' + ','.join(bad))
                         args.append(glb)  # 子命令要求 image 位置参数；render 阶段不用它，用 glb 占位
                         args += ['--stage', 'render', '--glb', glb, '--views'] + views
                         try: size = int(body.get('size', 1024) or 1024)
@@ -675,7 +931,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             else:
                                 raise ValueError('灰模参数格式错误')
                             view = view.strip()
-                            if view not in allowed_views: raise ValueError('无效的方位: ' + view)
+                            if view not in allowed_views: raise FigError('无效的方位: ' + view)
                             if not os.path.isfile(clay_path): raise ValueError('灰模文件不存在: ' + clay_path)
                             specs.append(view + ':' + clay_path)
                         args += ['--stage', 'repaint', '--clay'] + specs
@@ -751,9 +1007,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         if not path or not os.path.isfile(path): raise ValueError('多视图参考图不存在: '+path)
                         mv_specs.append(view+'='+os.path.abspath(path))
                     if mv_specs: args += ['--mv-refs'] + mv_specs
-                    if engine in ('meshy','auto'):
+                    if engine in ('meshy','meshy-mv','auto'):
                         geometry = str(body.get('meshy_geometry', 'standard') or 'standard')
                         if geometry not in ('standard','2k','4k'): raise ValueError('无效的 Meshy 几何精度')
+                        if engine == 'meshy-mv' and geometry == '4k':
+                            raise ValueError('Meshy 多视图最高支持 2K')
                         args += ['--meshy-geometry', geometry]
                         args += ['--meshy-desensitize'] if body.get('meshy_desensitize') else ['--no-meshy-desensitize']
                         if body.get('meshy_poly'):
@@ -775,33 +1033,68 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     # R30：可选导出质量门禁，默认全部关闭（与 fig.py 默认值一致）
                     args += print_quality_flags(body)
                 with lock:
-                    if jobs.get('running'): raise ValueError('已有任务正在运行')
-                    jobs.clear(); jobs.update(running=True, output='', exit_code=None, mode=mode, job_id=secrets.token_hex(8))
-                    job_id = jobs['job_id']
-                def worker():
-                    try:
-                        env=os.environ.copy(); env['PYTHONIOENCODING']='utf-8'; env['PYTHONUTF8']='1'
-                        proc=subprocess.Popen(args,cwd=str(ROOT),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',env=env,creationflags=subprocess.CREATE_NO_WINDOW)
-                        for line in proc.stdout:
-                            with lock: jobs['output']=(jobs['output']+line)[-120000:]
-                        code=proc.wait()
-                    except Exception as e:
-                        code=1
-                        with lock: jobs['output'] += '\n启动失败: '+str(e)
-                    with lock: jobs.update(running=False,exit_code=code)
-                threading.Thread(target=worker,daemon=True).start(); self.send_json({'ok':True, 'job_id':job_id}); return
+                    if _job_running() or _exclusive == 'launch':
+                        raise FigError('已有任务正在运行', 'E_JOB_BUSY')
+                    if _exclusive == 'release':
+                        raise FigError('正在释放显存，请稍候再启动任务', 'E_JOB_BUSY')
+                    _claim_exclusive('launch', '已有任务正在运行')
+                try:
+                    # Keep the worker and its log alive if the HTTP controller restarts.
+                    job_id = secrets.token_hex(8)
+                    env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1')
+                    worker = subprocess.Popen(
+                        [str(PY), '-u', str(ROOT/'job_runner.py'), str(CACHE), job_id, mode, *args],
+                        env=env, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                    # 等待工作进程回执（最多 15 秒）不持锁；_exclusive 已挡住并发启动和释放显存
+                    deadline = time.monotonic() + 15
+                    while job_runner.snapshot(CACHE, with_output=False).get('job_id') != job_id:
+                        if worker.poll() is not None:
+                            raise ValueError('任务未能取得运行锁或工作进程启动失败')
+                        if time.monotonic() >= deadline:
+                            raise ValueError(f'启动回执超时，请先查看任务状态再重试（{job_id}）')
+                        time.sleep(0.05)
+                finally:
+                    _end_exclusive()
+                self.send_json({'ok': True, 'job_id': job_id}); return
             raise ValueError('未知操作')
-        except Exception as e: self.send_json({'error':str(e)},400)
+        except Exception as e: self.send_json(_error_payload(e),400)
 
 def main():
-    import sys
-    threading.Thread(target=comfyui_idle_watchdog, daemon=True).start()
-    server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler)
-    page = '/#edit-completion' if '--completion' in sys.argv else '/'
-    url=f'http://127.0.0.1:{server.server_port}{PREFIX}{page}'
-    print('控制中心：'+url,flush=True)
-    if '--start-comfy' in sys.argv:
-        threading.Thread(target=start_comfyui, daemon=True).start()
-    webbrowser.open(url)
-    server.serve_forever()
-if __name__ == '__main__': main()
+    page = '/#/edit' if '--completion' in sys.argv else '/'
+    start = '--start-comfy' in sys.argv
+    # --no-browser：由 Figure AI.exe 桌面窗口加载页面，不再弹出浏览器
+    show = (lambda url: None) if '--no-browser' in sys.argv else webbrowser.open
+    state_file = CACHE / 'controller.json'
+    # A new process may arrive while the owner is creating its server.
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        with local_runtime.lease(CACHE / 'controller.lock') as owner:
+            if owner:
+                with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+                    local_runtime.write_state(state_file, {'pid': os.getpid(), 'token': TOKEN,
+                                                           'port': server.server_port})
+                    url = f'http://127.0.0.1:{server.server_port}{PREFIX}'
+                    atexit.register(on_exit)
+                    threading.Thread(target=comfyui_idle_watchdog, daemon=True).start()
+                    if start:
+                        threading.Thread(target=start_comfyui, daemon=True).start()
+                    show(url + page)
+                    server.serve_forever()
+                return
+            url = local_runtime.active_controller(state_file)
+            if url:
+                show(url + page)
+                if start:
+                    origin = url.rsplit('/', 1)[0]
+                    req = urllib.request.Request(url + '/api/start_comfyui', data=b'{}',
+                                                 headers={'Origin': origin, 'Content-Type': 'application/json'})
+                    with LOCAL_HTTP.open(req, timeout=130) as reply:
+                        reply.read()
+                return
+        time.sleep(0.15)
+    raise RuntimeError('控制中心实例正在启动或无响应，请检查运行日志。')
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,266 @@
+diff --git a/assets/design_params/default.yaml b/assets/design_params/default.yaml
+index ed60dca..d0d59da 100644
+--- a/assets/design_params/default.yaml
++++ b/assets/design_params/default.yaml
+@@ -74,6 +74,13 @@ design:
+       - 1.6
+       type: float
+       default_prob: 0.4
++    bust_ease:      # 本地补丁：修身上衣前片胸围放量（cm，总量，两前片各一半）；腰仍收到腰围
++      v: 0.0
++      range:
++      - 0.0
++      - 12.0
++      type: float
++      default_prob: 1.0
+   collar:
+     f_collar:
+       v: CircleNeckHalf
+diff --git a/assets/garment_programs/bodice.py b/assets/garment_programs/bodice.py
+index 7448038..a51d4f1 100644
+--- a/assets/garment_programs/bodice.py
++++ b/assets/garment_programs/bodice.py
+@@ -22,10 +22,16 @@ class BodiceFrontHalf(BaseBodicePanel):
+         front_frac = (body['bust'] - body['back_width']) / 2 / body['bust'] 
+ 
+         self.width = front_frac * m_bust
++        # 本地补丁：胸围放量（原版零放量，布料像紧身衣贴出胸型/乳沟/胸下沿）。只加在前片。
++        # 底省按放量前的宽度算：若随宽度一起变宽，多出的布全被收进省里变成更深的罩杯，仍然贴身（实测）；
++        # 这样多出的布留在胸下到腰之间，腰缝处多出的量由裙子抽褶吸收
++        ease = design['shirt'].get('bust_ease', {}).get('v', 0.0) / 2
+         waist = (m_waist - body['waist_back_width']) / 2
++        bottom_d_width = (self.width - waist) * 2 / 3
++        self.width += ease
++        waist += ease
+         sh_tan = np.tan(np.deg2rad(body['_shoulder_incl']))
+         shoulder_incl = sh_tan * self.width
+-        bottom_d_width = (self.width - waist) * 2 / 3
+ 
+         adjustment = sh_tan * (self.width - body['shoulder_w'] / 2)
+         max_len = body['waist_over_bust_line'] - adjustment
+@@ -141,6 +147,10 @@ class BodiceBackHalf(BaseBodicePanel):
+             bottom_d_width /= 2   # double darts
+             bottom_d_depth = 1. * (length - body['_bust_line'])  # calculated value
+             bottom_d_position = body['bum_points'] / 2
++            # [garment 本地补丁] 动漫素体背窄、臀点距相对宽时，外侧省会落到侧缝上导致版片退化；
++            # 限制外侧省外沿不超过腰宽的 85%（外沿 = 1.25*pos + 2*省宽）
++            bottom_d_position = min(bottom_d_position,
++                                    (0.85 * waist_width - 2 * bottom_d_width) / 1.25)
+ 
+             # TODOLOW Avoid hardcoding for matching with the bottoms?
+             dist = bottom_d_position * 0.5  # Dist between darts -> dist between centers
+diff --git a/pygarment/meshgen/garment.py b/pygarment/meshgen/garment.py
+index 2a75f81..1512512 100644
+--- a/pygarment/meshgen/garment.py
++++ b/pygarment/meshgen/garment.py
+@@ -2,6 +2,7 @@ import igl
+ import json
+ import pickle
+ import numpy as np
++from pathlib import Path  # [garment 本地补丁]
+ import yaml
+ 
+ import warp as wp
+@@ -83,6 +84,19 @@ class Cloth:
+         self.integrator = wp.sim.XPBDIntegrator() #intialize semi-implicit time-integrator
+         self.state_0 = self.model.state() #returns state object for model (holds all *time-varying* data for a model)
+         self.state_1 = self.model.state() #i.e. body/particle positions and velocities
++        # [garment 本地补丁] 续算：模型仍用平铺版片构建（保留真实原长），粒子位置换成上一次解算结果
++        import os
++        warm = os.environ.get('GC_WARM_START', '')
++        if warm:
++            wv, _, _ = self.load_obj(warm)
++            wv = np.asarray(wv, dtype=np.float32) * self.c_scale
++            if self.shift_y:
++                wv[:, 1] = wv[:, 1] + self.shift_y
++            if len(wv) != len(self.v_cloth_init):
++                raise ValueError(f'warm start 顶点数 {len(wv)} != 版片网格 {len(self.v_cloth_init)}')
++            for st in (self.state_0, self.state_1):
++                st.particle_q.assign(wp.array(wv, dtype=wp.vec3, device=self.device))
++            print(f'Warm start from {warm}')
+         if self.caching:
+             self.renderer = wp.sim.render.SimRenderer(self.model, str(paths.usd), scaling=1.0)
+ 
+@@ -156,7 +170,25 @@ class Cloth:
+             spring_kd=config.spring_kd,
+         )
+ 
+-        # ------------ Add a body -----------      
++        # [garment 本地补丁] 碰撞体关键帧动画：<body>_anim.npz（frames: [k], verts: [k, N, 3]，单位同 body obj）
++        # 用于撑裙逐渐撑开、姿势过渡等。关键帧之间线性插值，每 anim_every 帧刷新一次碰撞体。
++        self.body_anim = None
++        anim_path = Path(str(self.paths.in_body_obj)[:-4] + '_anim.npz')
++        if anim_path.exists():
++            d = np.load(anim_path)
++            keys = d['verts'].astype(np.float64) * self.b_scale
++            if self.shift_y:
++                keys[:, :, 1] += self.shift_y
++            self.body_anim = dict(frames=np.asarray(d['frames'], dtype=int), keys=keys,
++                                  every=int(d['every']) if 'every' in d else 4)
++            body_vertices = keys[0].copy()
++            self.v_body = body_vertices
++            self.body_vertices_device_buffer = wp.array(body_vertices, dtype=wp.vec3, device=self.device)
++            config.min_sim_steps = max(getattr(config, 'min_sim_steps', 0),
++                                       int(self.body_anim['frames'][-1]) + 30)
++            print(f'Body animation: {len(keys)} keyframes, frames {list(self.body_anim["frames"])}')
++
++        # ------------ Add a body -----------
+         if self.enable_body_smoothing:
+             # Starts sim from smoothed-out body and slowly restores original details
+             smoothing_total_smoothing_factor = config.smoothing_total_smoothing_factor
+@@ -382,6 +414,12 @@ class Cloth:
+                 self.update_smooth_body_shape()
+                 if self.sim_use_graph:
+                     self.create_graph()
++            if self.body_anim is not None:
++                v = self._body_anim_vertices(frame)
++                if v is not None:
++                    self._set_body_vertices(v)
++                    if self.sim_use_graph:
++                        self.create_graph()
+             if (self.model.attachment_constraint 
+                     and frame >= self.config.attachment_frames):  
+                 self.model.attachment_constraint = False
+@@ -399,6 +437,27 @@ class Cloth:
+             # NOTE Makes a copy if particle_q device is not CPU
+             self.current_verts = wp.array.numpy(self.state_0.particle_q)  
+             
++    def _body_anim_vertices(self, frame):
++        """[garment 本地补丁] 返回本帧需要设置的碰撞体顶点（无需更新时返回 None）"""
++        fr, keys, every = self.body_anim['frames'], self.body_anim['keys'], self.body_anim['every']
++        if frame <= fr[0] or frame > fr[-1]:
++            return None
++        if frame % every != 0 and frame != fr[-1]:
++            return None
++        i = int(np.searchsorted(fr, frame)) - 1
++        t = (frame - fr[i]) / max(1, fr[i + 1] - fr[i])
++        return keys[i] * (1 - t) + keys[i + 1] * t
++
++    def _set_body_vertices(self, body_vertices):
++        body_vertices = np.ascontiguousarray(body_vertices, dtype=np.float32)
++        self.v_body = body_vertices
++        wp.copy(self.body_vertices_device_buffer,
++                wp.array(body_vertices, dtype=wp.vec3, device='cpu', copy=False))
++        wp.launch(kernel=replace_mesh_points, dim=len(body_vertices),
++                  inputs=[self.body_mesh.mesh.id, self.body_vertices_device_buffer],
++                  device=self.device)
++        self.body_mesh.mesh.refit()
++
+     def update_smooth_body_shape(self):
+         body_vertices = self.body_smoothing_vertices_list.pop()
+         self.v_body = body_vertices
+@@ -556,6 +615,16 @@ class Cloth:
+         else:
+             return False, non_static_len
+ 
++    def restore_particles(self, q):
++        """[garment 本地补丁] 把布料粒子位置恢复成快照 q（末段择优用）：两个状态都设成 q、速度清零，
++        并刷新布料网格 BVH（穿插计数、穿模计数都查它），current_verts 同步（save_frame 用它）。"""
++        for st in (self.state_0, self.state_1):
++            wp.copy(st.particle_q, q)
++            st.particle_qd.zero_()
++        wp.copy(self.model.particle_shape.points, q)
++        self.model.particle_shape.refit()
++        self.current_verts = wp.array.numpy(self.state_0.particle_q)
++
+     def count_self_intersections(self):
+         model = self.model
+ 
+diff --git a/pygarment/meshgen/sim_config.py b/pygarment/meshgen/sim_config.py
+index 08ab7fe..5fb7d52 100644
+--- a/pygarment/meshgen/sim_config.py
++++ b/pygarment/meshgen/sim_config.py
+@@ -66,6 +66,10 @@ class PathCofig:
+         self.in_body_obj = self.bodies_path / f'{self._body_name}.obj'
+         self.in_g_spec = self.input / f'{self.in_tag}_specification.json'
+         self.body_seg = Path(self._system['bodies_default_path']) / ('ggg_body_segmentation.json' if not self.use_smpl_seg else 'smpl_vert_segmentation.json')
++        # [garment 本地补丁] 自定义素体（拓扑不同）使用自带的逐顶点分区 <body>_segmentation.json
++        _own_seg = Path(self._system['bodies_default_path']) / f'{self._body_name}_segmentation.json'
++        if _own_seg.exists():
++            self.body_seg = _own_seg
+         self.in_design_params = self.input / 'design_params.yaml'
+ 
+     def _update_boxmesh_paths(self):
+@@ -108,7 +112,7 @@ class SimConfig:
+ 
+         # Basic setup
+         self.sim_fps = 60.0
+-        self.sim_substeps = 10 #increase?
++        self.sim_substeps = int(sim_props.get("sim_substeps", 10)) if isinstance(sim_props, dict) else 10  # [garment 本地补丁] 可配置（网格加密需要更多子步）
+         self.sim_wo_gravity_percentage = 0
+         self.zero_gravity_steps = self.get_sim_props_value(sim_props, 'zero_gravity_steps', 5)
+         self.resolution_scale = self.get_sim_props_value(sim_props, 'resolution_scale', 1.0)
+@@ -125,6 +129,10 @@ class SimConfig:
+         # Quality filter
+         self.max_body_collisions = self.get_sim_props_value(sim_props, 'max_body_collisions', 0)
+         self.max_self_collisions = self.get_sim_props_value(sim_props, 'max_self_collisions', 0)
++        # [garment 本地补丁] 末段择优：从第 selfcol_best_from 帧起每 selfcol_best_every 帧数一次穿插，
++        # 没达到静止时输出“自相交 + 8×穿模”最少的那一帧（0 = 关闭，GarmentCode 原行为）
++        self.selfcol_best_from = int(self.get_sim_props_value(sim_props, 'selfcol_best_from', 0) or 0)
++        self.selfcol_best_every = int(self.get_sim_props_value(sim_props, 'selfcol_best_every', 50) or 50)
+ 
+         
+         # Self-collision prevention properties
+diff --git a/pygarment/meshgen/simulation.py b/pygarment/meshgen/simulation.py
+index 304758f..c482016 100644
+--- a/pygarment/meshgen/simulation.py
++++ b/pygarment/meshgen/simulation.py
+@@ -13,6 +13,7 @@
+ #
+ ###########################################################################
+ 
++import os
+ import sys
+ import time
+ import traceback
+@@ -122,8 +123,12 @@ def sim_frame_sequence(garment, config, store_usd=False, verbose=False):
+         garment.render_usd_frame()
+ 
+     start_time = time.time()
++    best_from = getattr(config, 'selfcol_best_from', 0)
++    best_every = max(1, getattr(config, 'selfcol_best_every', 50))
++    best = None
++    static = False
+     for frame in range(0, config.max_sim_steps):
+-        
++
+         if verbose:
+             print(f'\n------ Frame {frame + 1} ------')
+         else:
+@@ -149,6 +154,17 @@ def sim_frame_sequence(garment, config, store_usd=False, verbose=False):
+         if verbose:
+             num_cloth_cloth_contacts = garment.count_self_intersections()
+             print(f'\nSelf-Intersection: {num_cloth_cloth_contacts}')
++        # [garment 本地补丁] GC_SELFCOL_EVERY=N：每 N 帧打印一次自相交计数，用来定位自碰撞是在哪个时段产生的
++        _every = int(os.environ.get('GC_SELFCOL_EVERY', '0') or 0)
++        if _every and frame % _every == 0:
++            print(f'\n[selfcol] frame {frame} {garment.count_self_intersections()}', flush=True)
++        # [garment 本地补丁] 末段择优（见 SimConfig.selfcol_best_from）：记下“自相交 + 8×穿模”最少的帧
++        if (best_from and frame >= best_from and (frame - best_from) % best_every == 0):
++            n_self = garment.count_self_intersections()
++            n_body = garment.count_body_intersections()
++            score = n_self + 8 * n_body
++            if best is None or score < best[0]:
++                best = (score, frame, n_self, n_body, wp.clone(garment.state_0.particle_q))
+ 
+         if frame >= config.zero_gravity_steps and frame >= config.min_sim_steps:
+             static, _ = garment.is_static()
+@@ -158,6 +174,18 @@ def sim_frame_sequence(garment, config, store_usd=False, verbose=False):
+         runtime = time.time() - start_time
+         if runtime > config.max_sim_time:
+             raise SimTimeOutError
++
++    # [garment 本地补丁] 布料没达到静止（一直轻微抖动，穿插数随帧上下波动）时，输出末段里穿插最少的那一帧；
++    # 达到静止则保持静止状态不动
++    if best is not None and not static:
++        n_self = garment.count_self_intersections()
++        n_body = garment.count_body_intersections()
++        if best[0] < n_self + 8 * n_body:
++            garment.restore_particles(best[4])
++            print(f'\n[selfcol-best] 末帧 自相交 {n_self} 穿模 {n_body} → 恢复到第 {best[1]} 帧 '
++                  f'自相交 {best[2]} 穿模 {best[3]}', flush=True)
++        else:
++            print(f'\n[selfcol-best] 末帧 自相交 {n_self} 穿模 {n_body} 已是末段最少', flush=True)
+         
+ 
+ def run_sim(

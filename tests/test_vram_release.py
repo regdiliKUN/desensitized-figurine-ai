@@ -1,186 +1,111 @@
-# -*- coding: utf-8 -*-
-"""一键释放显存：vram_release 模块 + 控制中心接口/看门狗。"""
+"""Control-center ownership, idle detection and GPU release regression tests."""
 import http.client
 import json
-import os
 import sys
+import tempfile
 import threading
-import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
-
-import vram_release  # noqa: E402
-import control_server as cs  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import control_server as cs
+import vram_release as vr
 
 
-class _Resp:
-    def __init__(self, body=b"{}"):
-        self.body = body
+class VramReleaseTests(unittest.TestCase):
+    def test_queue_must_explicitly_be_idle(self):
+        for payload, busy in [({}, True), ([], True), (None, True),
+                              ({"queue_running": [], "queue_pending": [1]}, True),
+                              ({"queue_running": [], "queue_pending": []}, False)]:
+            with mock.patch.object(vr, "_get_json", return_value=payload):
+                self.assertEqual(vr.comfyui_busy(), busy)
+        with mock.patch.object(vr, "_get_json", side_effect=TimeoutError):
+            self.assertTrue(vr.comfyui_busy())
 
-    def __enter__(self):
-        return self
+    def test_external_service_and_busy_process_are_preserved(self):
+        with mock.patch.object(vr, "gpu_usage"), mock.patch.object(vr, "_post_json") as post:
+            with self.assertRaises(ValueError):
+                vr.release("full")
+            proc = mock.Mock()
+            with mock.patch.object(vr, "comfyui_busy", return_value=True), self.assertRaises(ValueError):
+                vr.release("full", listener=proc)
+            proc.terminate.assert_not_called()
+            post.assert_not_called()
 
-    def __exit__(self, *a):
-        return False
+    def test_soft_release_only_contacts_owned_comfy_and_measures_usage(self):
+        with mock.patch.object(vr, "gpu_usage", side_effect=[{"used_mb": 2000}, {"used_mb": 500, "total_mb": 8000}]), \
+             mock.patch.object(vr, "comfyui_busy", return_value=False), \
+             mock.patch.object(vr.time, "sleep"), mock.patch.object(vr, "_post_json") as post:
+            proc = mock.Mock()
+            data = vr.release("soft", listener=proc)
+            post.assert_called_once_with(vr.COMFY + "/free", {"unload_models": True,"free_memory": True})
+            proc.terminate.assert_not_called()
+            self.assertEqual(data["freed_mb"], 1500)
 
-    def read(self):
-        return self.body
-
-    def close(self):
-        pass
-
-
-class _Run:
-    def __init__(self, stdout="", returncode=0):
-        self.stdout, self.returncode = stdout, returncode
-
-
-class VramReleaseModuleTests(unittest.TestCase):
-    def _fake_urlopen(self, calls, ps_models=("qwen2.5vl:7b",)):
-        def fake(req, timeout=None):
-            url = req.full_url if hasattr(req, "full_url") else str(req)
-            body = getattr(req, "data", None)
-            calls.append((url, json.loads(body) if body else None))
-            if url.endswith("/api/ps"):
-                return _Resp(json.dumps({"models": [{"name": m} for m in ps_models]}).encode())
-            return _Resp(b"{}")
-        return fake
-
-    def test_soft_release_unloads_comfy_and_ollama_without_stopping(self):
-        calls, used = [], iter([20000, 3000, 3000, 3000, 3000, 3000, 3000])
-        smi = lambda *a, **k: _Run(f"{next(used)}, 24564\n") if "--query-gpu=memory.used,memory.total" in a[0] else _Run("")
-        stop = mock.Mock()
-        with mock.patch.object(vram_release.urllib.request, "urlopen", side_effect=self._fake_urlopen(calls)), \
-             mock.patch.object(vram_release.subprocess, "run", side_effect=smi), \
-             mock.patch.object(vram_release.time, "sleep"):
-            r = vram_release.release("soft", stop_comfyui=stop, log=lambda *a, **k: None)
-        stop.assert_not_called()
-        free = [c for c in calls if c[0].endswith("/free")]
-        self.assertEqual(free[0][1], {"unload_models": True, "free_memory": True})
-        self.assertIn(("http://127.0.0.1:11434/api/generate", {"model": "qwen2.5vl:7b", "keep_alive": 0}), calls)
-        self.assertEqual((r["before_mb"], r["after_mb"], r["freed_mb"]), (20000, 3000, 17000))
-
-    def test_full_release_also_stops_comfyui(self):
-        stop = mock.Mock(return_value=[1234])
-        with mock.patch.object(vram_release.urllib.request, "urlopen", side_effect=self._fake_urlopen([], ())), \
-             mock.patch.object(vram_release.subprocess, "run", return_value=_Run("")), \
-             mock.patch.object(vram_release.time, "sleep"):
-            r = vram_release.release("full", stop_comfyui=stop, log=lambda *a, **k: None)
-        stop.assert_called_once()
-        self.assertEqual(r["comfyui_stopped_pids"], [1234])
-
-    def test_services_down_is_safe(self):
-        with mock.patch.object(vram_release.urllib.request, "urlopen",
-                               side_effect=vram_release.urllib.error.URLError("down")), \
-             mock.patch.object(vram_release.subprocess, "run", side_effect=FileNotFoundError), \
-             mock.patch.object(vram_release.time, "sleep"):
-            r = vram_release.release("soft", log=lambda *a, **k: None)
-        self.assertEqual(r["comfyui"], "not_running")
-        self.assertIsNone(r["after_mb"])
+    def test_full_release_only_terminates_owned_listener(self):
+        proc = mock.Mock(pid=723)
+        with mock.patch.object(vr, "gpu_usage", return_value=None), \
+             mock.patch.object(vr, "comfyui_busy", return_value=False), mock.patch.object(vr.time, "sleep"):
+            report = vr.release("full", listener=proc)
+        self.assertEqual(report["comfyui_stopped_pids"], [723])
+        proc.terminate.assert_called_once()
+        proc.wait.assert_called_once()
 
     def test_bad_mode_rejected(self):
         with self.assertRaises(ValueError):
-            vram_release.release("everything")
+            vr.release("everything")
 
 
-class ControlServerVramApiTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.server = cs.http.server.ThreadingHTTPServer(("127.0.0.1", 0), cs.Handler)
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
-        cls.port = cls.server.server_port
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.server.shutdown()
-
+class ControlApiTests(unittest.TestCase):
     def setUp(self):
-        cs.jobs.clear()
-        cs.LAST_HEARTBEAT = cs.PAGE_CLOSED_AT = 0.0
-        cs.AUTO_RELEASE = True
+        cs.pages.clear()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(mock.patch.object(cs, "CACHE", Path(tmp.name)))
+        self.server = cs.http.server.ThreadingHTTPServer(("127.0.0.1", 0), cs.Handler)
+        threading.Thread(target=self.server.serve_forever,daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
 
-    def _post(self, route, body):
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        origin = f"http://127.0.0.1:{self.port}"
-        c.request("POST", cs.PREFIX + route, json.dumps(body),
-                  {"Content-Type": "application/json", "Origin": origin, "Host": f"127.0.0.1:{self.port}"})
-        r = c.getresponse()
-        return r.status, json.loads(r.read() or b"{}")
+    def post(self, path, data):
+        port = self.server.server_port
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        self.addCleanup(conn.close)
+        conn.request("POST", cs.PREFIX + path, json.dumps(data),
+                     {"Content-Type":"application/json", "Origin":f"http://127.0.0.1:{port}"})
+        res = conn.getresponse()
+        return res.status, json.loads(res.read())
 
-    def test_release_endpoint_calls_module(self):
-        with mock.patch.object(cs.vram_release, "release", return_value={"freed_mb": 1}) as rel, \
-             mock.patch.object(cs.vram_release, "comfyui_busy", return_value=False):
-            status, data = self._post("/api/release_vram", {"mode": "full"})
-        self.assertEqual(status, 200)
-        self.assertEqual(rel.call_args.args[0], "full")
-        self.assertEqual(data["report"], {"freed_mb": 1})
-
-    def test_release_refused_while_job_running(self):
-        cs.jobs["running"] = True
-        with mock.patch.object(cs.vram_release, "release") as rel:
-            status, data = self._post("/api/release_vram", {"mode": "soft"})
+    def test_busy_job_blocks_release(self):
+        with mock.patch.object(cs, "_job_running", return_value=True), mock.patch.object(vr, "release") as rel:
+            status, body = self.post("/api/release_vram", {"mode":"full"})
         self.assertEqual(status, 400)
         rel.assert_not_called()
 
-    def test_page_closed_respects_auto_flag(self):
-        self._post("/api/page_closed", {"auto": False})
-        self.assertEqual(cs.PAGE_CLOSED_AT, 0.0)
-        self.assertFalse(cs.AUTO_RELEASE)
-        self._post("/api/page_closed", {"auto": True})
-        self.assertGreater(cs.PAGE_CLOSED_AT, 0)
+    def test_each_page_has_a_separate_close_grace_period(self):
+        with mock.patch.object(cs, "owned_comfy", mock.Mock()), \
+             mock.patch.object(cs, "release_vram") as rel, mock.patch.object(vr, "comfyui_busy", return_value=False):
+            with mock.patch.object(cs.time, "monotonic", return_value=1000):
+                cs.page_event("still-open", True)
+                self.post("/api/page_closed", {"tab":"closed", "auto":True})
+            with mock.patch.object(cs.time, "monotonic", return_value=1030):
+                cs.check_idle()
+                rel.assert_not_called()
+                self.post("/api/page_closed", {"tab":"still-open", "auto":True})
+            with mock.patch.object(cs.time, "monotonic", return_value=1060):
+                cs.check_idle()
+                cs.check_idle()
+            rel.assert_called_once()
 
-
-class WatchdogTests(unittest.TestCase):
-    """跑看门狗一轮：sleep 第二次调用时抛异常跳出死循环。"""
-
-    def _one_round(self, now):
-        calls = {"n": 0}
-
-        def fake_sleep(_):
-            calls["n"] += 1
-            if calls["n"] > 1:
-                raise StopIteration
-
-        with mock.patch.object(cs.time, "sleep", side_effect=fake_sleep), \
-             mock.patch.object(cs.time, "time", return_value=now), \
-             mock.patch.object(cs, "release_vram") as rel, \
-             mock.patch.object(cs.vram_release, "comfyui_busy", return_value=False), \
-             mock.patch.object(cs.vram_release, "comfyui_running", return_value=False):
-            with self.assertRaises(StopIteration):
-                cs.comfyui_idle_watchdog()
-        return rel
-
-    def setUp(self):
-        cs.jobs.clear()
-        cs.AUTO_RELEASE = True
-
-    def test_release_after_page_close_grace(self):
-        cs.LAST_HEARTBEAT, cs.PAGE_CLOSED_AT = 1000.0, 1001.0
-        rel = self._one_round(1001.0 + cs.PAGE_CLOSE_GRACE_SECONDS + 1)
-        rel.assert_called_once_with("full", "UI closed")
-        self.assertEqual(cs.PAGE_CLOSED_AT, 0.0)
-
-    def test_refresh_cancels_release(self):
-        cs.PAGE_CLOSED_AT, cs.LAST_HEARTBEAT = 1001.0, 1003.0  # 新页面发来了心跳
-        self._one_round(1001.0 + cs.PAGE_CLOSE_GRACE_SECONDS + 1).assert_not_called()
-
-    def test_waits_for_running_job(self):
-        cs.LAST_HEARTBEAT, cs.PAGE_CLOSED_AT = 1000.0, 1001.0
-        cs.jobs["running"] = True
-        self._one_round(5000.0).assert_not_called()
-
-    def test_auto_release_disabled(self):
-        cs.LAST_HEARTBEAT, cs.PAGE_CLOSED_AT = 1000.0, 1001.0
-        cs.AUTO_RELEASE = False
-        self._one_round(5000.0).assert_not_called()
-
-    def test_heartbeat_lost_fallback(self):
-        cs.LAST_HEARTBEAT, cs.PAGE_CLOSED_AT = 1000.0, 0.0
-        self._one_round(1000.0 + cs.COMFY_IDLE_SECONDS + 1).assert_called_once_with("full", "UI heartbeat lost")
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_opt_out_and_queue_timeout_block_auto_release(self):
+        with mock.patch.object(cs, "owned_comfy", mock.Mock()), \
+             mock.patch.object(cs, "release_vram") as rel, mock.patch.object(vr, "comfyui_busy", return_value=True):
+            with mock.patch.object(cs.time, "monotonic", return_value=1000):
+                cs.page_event("a", False, closed=True)
+            with mock.patch.object(cs.time, "monotonic", return_value=1300):
+                cs.check_idle()
+                cs.page_event("b", True)
+            with mock.patch.object(cs.time, "monotonic", return_value=1510):
+                cs.check_idle()
+            rel.assert_not_called()

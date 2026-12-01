@@ -1,0 +1,158 @@
+design:
+  meta:
+    upper: FittedShirt
+    wb: null
+  shirt:
+    length: 1.0
+  collar:
+    f_collar: CircleNeckHalf
+    b_collar: CircleNeckHalf
+    width: 0.1
+    fc_depth: 0.5
+  sleeve:
+    sleeveless: false
+    armhole_shape: ArmholeCurve
+    connecting_width: 0.3
+    sleeve_angle: 10
+    length: 0.28
+    end_width: 1.8
+    connect_ruffle: 1.6
+    cuff:
+      type: CuffBand
+      cuff_len: 0.06
+      top_ruffle: 1.8
+  waistband:
+    waist: 1.0
+    width: 0.25
+lolita:
+  petticoat:
+    fullness: 0.8
+    bell_power: 2.2
+  layers:
+  - name: under
+    design:
+      meta:
+        bottom: SkirtLevels
+        upper: null
+        wb: FittedWB
+      skirt:
+        ruffle: 2.87
+        length: 0.24
+      levels-skirt:
+        base: Skirt2
+        level: Skirt2
+        num_levels: 2
+        level_ruffle: 1.5
+        length: 0.24
+        rise: 1
+        base_length_frac: 0.5
+  - name: dress
+    design:
+      meta:
+        bottom: Skirt2
+      skirt:
+        ruffle: 3.3
+        length: 0.16
+  lace:
+  - layer: under
+    edge: hem
+    width_cm: 5.3
+    scallop_cm: 3.5
+  - layer: dress
+    edge: hem
+    width_cm: 4.5
+    scallop_cm: 3.0
+  - layer: dress
+    edge: sleeve
+    width_cm: 2.6
+    scallop_cm: 2.0
+    flare: 0.4
+    hole_cm: 0.35
+template_params:
+  skirt_length: mini
+  skirt_volume: bell
+  underskirt: long
+  underskirt_tiers: 2
+  outer_tiers: 0
+  sleeve: short_puff
+  neckline: round
+  lace_outer_hem: true
+  lace_under_hem: true
+  lace_sleeve: true
+  lace_width: large
+  waistband: false
+template_meta:
+  art_params:
+    skirt_length: above_knee
+    skirt_volume: bell
+    underskirt: long
+    underskirt_tiers: 2
+    outer_tiers: 1
+    sleeve: short_puff
+    neckline: round
+    lace_outer_hem: true
+    lace_under_hem: true
+    lace_sleeve: true
+    lace_width: large
+    waistband: false
+  images:
+  - E:\Figure AI\ComfyUI\output\fig_img_da91d37f0c1f_00001_.png
+  - E:\Figure AI\ComfyUI\output\fig_mv_left_e5b8e2cedb7b.png
+  - E:\Figure AI\ComfyUI\output\fig_mv_back_82e50cd8664e.png
+  views:
+  - front
+  - side
+  - back
+  model: qwen3.8:27b
+  per_view:
+  - skirt_length: above_knee
+    skirt_volume: bell
+    outer_tiers: 2
+    underskirt: long
+    underskirt_tiers: 2
+    sleeve: short_puff
+    neckline: round
+    waistband: false
+    lace_outer_hem: true
+    lace_under_hem: true
+    lace_sleeve: true
+    lace_width: large
+  - skirt_length: above_knee
+    skirt_volume: bell
+    outer_tiers: 1
+    underskirt: long
+    underskirt_tiers: 2
+    sleeve: short_puff
+    neckline: round
+    waistband: true
+    lace_outer_hem: true
+    lace_under_hem: true
+    lace_sleeve: true
+    lace_width: medium
+  - skirt_length: above_knee
+    skirt_volume: bell
+    outer_tiers: 1
+    underskirt: long
+    underskirt_tiers: 2
+    sleeve: short_puff
+    neckline: square
+    waistband: true
+    lace_outer_hem: true
+    lace_under_hem: true
+    lace_sleeve: true
+    lace_width: medium
+  confidence:
+    skirt_length: 1.0
+    skirt_volume: 1.0
+    underskirt: 1.0
+    underskirt_tiers: 1.0
+    outer_tiers: 0.67
+    sleeve: 1.0
+    neckline: 0.92
+    lace_outer_hem: 1.0
+    lace_under_hem: 1.0
+    lace_sleeve: 1.0
+    lace_width: 0.5
+    waistband: 0.79
+  low_confidence:
+  - lace_width

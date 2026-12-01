@@ -26,6 +26,8 @@ from functools import lru_cache
 import numpy as np
 from PIL import Image, ImageOps
 
+from local_runtime import relocated_path
+
 GRID = 256
 PAD = 0.04
 # 报告用更细的网格 + 面积均匀采样，避免「顶点散点 + 视觉外壳」的近似误差
@@ -107,8 +109,16 @@ class _NumpyNdimage:
         """按标签统计 mask 为真的像素数（ndimage.sum 在本模块的唯一用法）。"""
         arr = np.asarray(mask, dtype=bool)
         lab = np.asarray(labels)
-        return np.asarray([float(np.count_nonzero(arr & (lab == i)))
-                           for i in index], dtype=np.float64)
+        index = np.asarray(list(index), dtype=np.int64)
+        if index.size == 0:
+            return np.zeros(0, dtype=np.float64)
+        # 一次 bincount 代替每个标签扫一遍全图（n 个连通块时从 O(n·像素) 降到 O(像素)）
+        counts = np.bincount(lab[arr].ravel().astype(np.int64),
+                             minlength=int(max(index.max(), lab.max(initial=0))) + 1)
+        out = np.zeros(index.size, dtype=np.float64)
+        valid = index >= 0
+        out[valid] = counts[index[valid]]
+        return out
 
     @staticmethod
     def _shift_op(arr, structure, mode):
@@ -939,6 +949,7 @@ def _file_sha256(path, mtime_ns, size):
 
 def _sha256_if_exists(path):
     try:
+        path = relocated_path(path)  # 项目整体搬家后仍能找到旧报告记录的源文件
         st = os.stat(path)
         return _file_sha256(os.path.abspath(path), st.st_mtime_ns, st.st_size)
     except (OSError, TypeError):
