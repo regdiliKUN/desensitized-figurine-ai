@@ -181,7 +181,7 @@ ollama pull qwen3:27b
 
 ## 八、License
 
-本仓库的原创代码与文档采用 [MIT 许可证](LICENSE)。
+本仓库的原创代码与文档采用 [AGPL-3.0 许可证](LICENSE)。
 
 ComfyUI、Hunyuan3D、Ollama、Pony Diffusion 及其他第三方软件和模型权重仍适用各自的原始许可证。
 
